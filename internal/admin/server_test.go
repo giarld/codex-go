@@ -67,6 +67,7 @@ func TestAdministration(t *testing.T) {
 		return w.Body.String()
 	}
 	post("state", "{}", 401)
+	post("update", "{}", 401)
 	post("usage", `{"Hours":72}`, 401)
 	post("stop", `{"Confirm":true}`, 401)
 	post("autostart", `{"Confirm":true,"Enabled":true}`, 401)

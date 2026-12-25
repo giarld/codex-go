@@ -43,6 +43,15 @@ async function main(){
  const pageErrors=[]
  page.on('pageerror',e=>pageErrors.push(e.message))
  page.setDefaultTimeout(5000)
+ // Keep release checks and installer downloads offline, including after reloads.
+ const repo='https://github.com/giarld/codex-go'
+ const installer='codex-go-1.10.0-'+(mac?'macos-universal.dmg':'windows-amd64.msi')
+ const downloadURL=repo+'/releases/download/v1.10.0/'+installer
+ let update={version:'1.10.0',url:downloadURL}
+ await page.route('**/admin/api/update',route=>route.fulfill({json:update}))
+ await page.context().route('https://github.com/**',route=>route.fulfill({
+   headers:{'Content-Disposition':'attachment; filename="'+installer+'"'},body:'mock installer'
+ }))
  // Intercept all startup writes; never change the developer's login items.
  let startupState, startupWrites=0
  await page.route('**/admin/api/state',async route=>{
@@ -76,6 +85,24 @@ async function main(){
  }
  if(mac)assert(fs.readFileSync(path.join(dir,'.web-instance'),'utf8').startsWith('macos-v1:'))
  await page.getByText('网关概览').waitFor()
+ const reminder=page.locator('#update')
+ await reminder.waitFor()
+ assert.match(await reminder.innerText(),/1\.10\.0/)
+ assert.equal(await page.locator('#update + #status + #github:has(+ #theme)').getAttribute('href'),repo)
+ await shot('update')
+ for(const width of [1101,1001,951,881,768,731,421,360]){
+   await page.setViewportSize({width,height:900})
+   assert(await page.evaluate(()=>{
+     const bar=document.querySelector('.bar')
+     const brand=bar.querySelector('.brand').getBoundingClientRect(),actions=bar.querySelector('.actions').getBoundingClientRect()
+     return bar.scrollWidth<=bar.clientWidth && brand.top<actions.bottom && actions.top<brand.bottom
+   }),'header overflow at '+width)
+ }
+ await shot('update-phone')
+ await page.setViewportSize({width:1450,height:1024})
+ const [download]=await Promise.all([page.waitForEvent('download'),reminder.click()])
+ assert.equal(download.url(),downloadURL)
+ assert.equal(download.suggestedFilename(),installer)
  const startup=checked=>page.getByRole('switch',{name:'跟随系统启动',checked})
  await startup(false).click();await click('取消')
  assert.equal(startupWrites,0)
@@ -83,6 +110,10 @@ async function main(){
  await startup(true).click();await click('确认关闭')
  await startup(false).waitFor()
  assert.equal(startupWrites,2)
+ update={}
+ await Promise.all([page.waitForResponse('**/admin/api/update'),page.reload()])
+ await page.getByText('网关概览').waitFor()
+ assert(await reminder.isHidden())
  assert.equal(await page.locator('#trend').count(),0)
  await click('统计')
  await page.getByText('这段时间没有已完成的请求').waitFor()
@@ -122,23 +153,32 @@ async function main(){
  const setSnapshot=json=>page.route('**/admin/api/state',route=>route.fulfill({json}),{times:1})
  const linkedState={...accountState,accounts:[{...account,Codex:true}],planQuotas:{[account.ID]:{Codex:{Stage:'bound',Plan:'plus'}}}}
  const mainCard=page.locator('#primaryAccount')
- const mainUsage={Plan:'promax',Limits:{At:new Date().toISOString(),
+ const mainUsage={Plan:'promax',Limits:{Balance:0,At:new Date().toISOString(),
   Primary:{used_percent:16,window_minutes:300,reset_at:Math.floor(Date.now()/1000)+3800},
   Secondary:{used_percent:28.5,window_minutes:10080,reset_at:Math.floor(Date.now()/1000)+345600}}}
+ const weekly={At:mainUsage.Limits.At,Secondary:{...mainUsage.Limits.Secondary,used_percent:18},Balance:0}
  let mainReads=0
  await page.route('**/admin/api/account/primary-quota',route=>{
    assert.deepStrictEqual(route.request().postDataJSON(),{})
    mainReads++
    if(mainReads===2)return route.fulfill({status:409,json:{error:'请在 Codex 客户端使用 ChatGPT 账号登录'}})
    if(mainReads===3)return route.fulfill({json:{Plan:'pro',Error:'主账号额度暂不可用'}})
+   if(mainReads===4)return route.fulfill({json:{Plan:mainUsage.Plan,Limits:weekly}})
    return route.fulfill({json:mainUsage})
  })
  await click('订阅账号')
  await mainCard.getByText('Pro Max',{exact:true}).waitFor()
  await page.getByText('关联订阅 · 0',{exact:true}).waitFor()
  assert.deepStrictEqual(await mainCard.locator('progress').evaluateAll(all=>all.map(p=>p.value)),[84,71.5])
- assert.equal(await mainCard.getByRole('button').count(),1)
- assert.equal(await mainCard.getByText(/重置/).count(),2)
+ const mainReadout=mainCard.locator('.quotaReadout')
+ await mainReadout.getByText('积分余额').getByText('0',{exact:true}).waitFor()
+ await mainReadout.getByText('Codex 额度',{exact:true}).waitFor()
+ await click('查看主账号额度详情')
+ const mainDetails=page.getByRole('dialog',{name:'主账号额度'})
+ await mainDetails.waitFor()
+ assert.equal(await mainDetails.getByText(/重置时间/).count(),2)
+ await click('完成')
+ assert.equal(mainReads,1)
  await click('刷新主账号额度')
  await mainCard.getByText(/请在 Codex 客户端/).waitFor()
  assert.equal(await mainCard.locator('.planTier,progress').count(),0)
@@ -172,7 +212,7 @@ async function main(){
  await page.locator('.planRow').getByText('Plus',{exact:true}).waitFor()
  await page.locator('#toast').waitFor({state:'hidden',timeout:7500})
  await shot('subscriptions')
- const rows=page.locator('.planQuota')
+ const rows=page.locator('.planRow .planQuota')
  await rows.getByText('点击刷新',{exact:true}).waitFor()
  assert.equal(await rows.locator('progress').count(),0)
  const snapshot={At:new Date().toISOString(),Status:'available',Model:'native-test',Transport:'WebSocket'}
@@ -215,10 +255,13 @@ async function main(){
    await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR||dir,'primary-'+theme+'.png'),clip:{...top,height:linkedBox.y+linkedBox.height-top.y},animations:'disabled'})
    await click('切换主题')
  }
- for(const width of [1001,768,360]){
+ for(const width of [1450,1001,768,360]){
    await page.setViewportSize({width,height:900})
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
-    [...document.querySelectorAll('.planRow,.planHeading,.planTier,.primaryPlan,.primaryMeters,.primaryUsage')].every(el=>el.scrollWidth<=el.clientWidth)),'plan badge overflows at '+width)
+    [...document.querySelectorAll('.planRow,.planHeading,.planTier,.primaryPlan,.quotaCell,.quotaReadout')].every(el=>el.scrollWidth<=el.clientWidth)),'plan badge overflows at '+width)
+   const mainBox=await mainReadout.boundingBox(),linkedBox=await rows.first().locator('.quotaReadout').boundingBox()
+   assert.equal(mainBox.x,linkedBox.x,'quota column misaligned at '+width)
+   assert.equal(mainBox.width,linkedBox.width,'quota width differs at '+width)
    if(width===360)await mainCard.screenshot({path:path.join(process.env.SCREENSHOT_DIR||dir,'primary-phone.png'),animations:'disabled'})
  }
  await page.setViewportSize({width:1450,height:1024})
@@ -344,14 +387,15 @@ async function main(){
  await quotaPanel.screenshot({path:path.join(process.env.SCREENSHOT_DIR||dir,'official-quota.png'),animations:'disabled'})
  assert.deepStrictEqual(await rows.locator('progress').evaluateAll(all=>all.map(p=>p.value)),[96,75])
  await click('完成')
- await quotaPost('-refresh',bound)
+ await quotaPost('-refresh',{...bound,Codex:{...bound.Codex,Limits:weekly}})
  await click('刷新 Codex 额度')
- await rows.getByText('68.5%',{exact:true}).waitFor()
+ await rows.getByText('82%',{exact:true}).waitFor()
  assert.deepStrictEqual(await badges.allTextContents(),['Pro'])
  await click('切换主题')
  await page.locator('.plans').first().screenshot({path:path.join(process.env.SCREENSHOT_DIR||dir,'official-quota-inline.png'),animations:'disabled'})
  assert.equal(mainReads,4)
- assert.deepStrictEqual(await mainCard.locator('progress').evaluateAll(all=>all.map(p=>p.value)),[84,71.5])
+ assert.deepStrictEqual(await mainCard.locator('progress').evaluateAll(all=>all.map(p=>p.value)),[82])
+ assert.equal(await mainReadout.innerText(),await rows.locator('.quotaReadout').innerText())
  const head=await mainCard.boundingBox(), linkedCard=await page.locator('.plans').first().boundingBox()
  await page.screenshot({path:path.join(process.env.SCREENSHOT_DIR||dir,'primary-and-linked.png'),clip:{...head,height:linkedCard.y+linkedCard.height-head.y},animations:'disabled'})
  await click('切换主题')

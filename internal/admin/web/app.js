@@ -56,6 +56,19 @@ async function api(action,payload={}){
  if(!r.ok)throw Error(data.error||'操作失败')
  return data
 }
+async function checkUpdate(){
+ const link=$('#update')
+ try{
+   const {version,url}=await api('update')
+   if(!state||!version||!url)return
+   link.insertAdjacentHTML('afterbegin',icon('download',15))
+   link.href=url
+   link.querySelector('span').textContent='v'+version
+   link.title='下载更新 v'+version+'（安装前请先停止网关）'
+   link.setAttribute('aria-label',link.title)
+   link.hidden=false
+ }catch{/* 更新检测失败不影响管理台。 */}
+}
 function ask(title,body,yes){
  return new Promise(resolve=>{
  confirmBox.innerHTML=`<div class="panelBody"><h2 id="confirm-title">${title}</h2><p class="spacer">${esc(body)}</p></div><div class="formFoot">${button('cancel','取消')}${button('yes',yes,'','primary')}</div>`
@@ -342,6 +355,7 @@ function offline(message){
  usagePage.close()
  accountPage.close()
  state=null
+ $('#update').hidden=true
  $('nav').replaceChildren();$('footer').hidden=true;$('#status').textContent='未连接'
  $('#page').innerHTML=`<section class="panel panelBody"><h2>${esc(message)}</h2><p class="sub spacer">${reopenHint}${restoreHint}</p></section>`
 }
@@ -466,5 +480,6 @@ window.addEventListener('popstate',e=>{
  const initial=await api('state')
  if(view==='home'&&initial.accounts?.some(a=>a.Draft))view='accounts'
  load(initial)
+ checkUpdate()
  }catch(err){offline(err.message)}
 })()

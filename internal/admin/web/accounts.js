@@ -26,7 +26,7 @@ const accountPage=(()=>{
  function planHeading(a,c){
    return `<div class="planHeading"><h3>${esc(a.Name)}</h3><span class="planTierSlot">${planBadge(c)}</span></div>`
  }
- function quotaWindow(w,label,compact=false,showReset=false){
+ function quotaWindow(w,label,compact=false){
    if(!w||!Number.isFinite(w.used_percent)||w.used_percent<0||w.used_percent>100)return ''
    const minutes=w.window_minutes
    const period=!minutes?label:minutes%1440===0?num(minutes/1440)+' 天':minutes%60===0?num(minutes/60)+' 小时':num(minutes)+' 分钟'
@@ -36,8 +36,7 @@ const accountPage=(()=>{
    const bar=`<progress value="${left}" max="100" aria-label="${period}剩余额度"></progress>`
    if(compact)return `<span class="quotaMark${left<=10&&!past?' low':''}">
      <span class="line"><span>${period}剩余</span><strong>${past?'待更新':num(left)+'%'}</strong></span>
-     ${past?'<span class="quotaMissing"></span>':bar}
-     ${showReset&&reset?`<small>${past?'上次重置于 ':''}${esc(shortTime(reset))}${past?'':' 重置'}</small>`:''}</span>`
+     ${past?'<span class="quotaMissing"></span>':bar}</span>`
    return `<div class="quotaWindow"><div class="line"><strong>${period}额度</strong><span>${past?'已过重置时间':'剩余 '+num(left)+'%'}</span></div>
     ${past?'':bar}
     <small>${reset?(past?'上次重置时间 ':'重置时间 ')+esc(reset.toLocaleString('zh-CN')):'未提供重置时间'}${w.observed_at?' · 记录于 '+esc(shortTime(w.observed_at)):''}</small></div>`
@@ -93,19 +92,26 @@ const accountPage=(()=>{
  function primaryContent(){
    const q=primaryInfo?.Limits
    const loading=primaryLoading||!primaryInfo
-   const badge=primaryInfo?.Plan||q?planBadge({Stage:'bound',Plan:primaryInfo.Plan,Limits:q}):''
-   const meters=quotaWindow(q?.Primary,'主要',true,true)+quotaWindow(q?.Secondary,'次要',true,true)
-   const credits=q?.Balance!=null?`<span class="line"><span>积分余额</span><strong>${num(q.Balance)}</strong></span>`:''
-   const extra=(q?.Additional||[]).map((g,i)=>`<h3>分项额度 ${i+1}</h3>${quotaDetails(g)}`).join('')
-   const status=loading?'正在读取主账号额度…':primaryInfo.Error||(!meters&&!credits&&!extra?'官方未返回可显示的额度':'')
+   const codex={...primaryInfo,Stage:'bound'}
+   const badge=codex.Plan||q?planBadge(codex):''
+   const empty=q?.Balance==null&&!quotaWindows(q).some(Boolean)
+   const status=loading?'正在读取主账号额度…':primaryInfo.Error||(empty?'官方未返回可显示的额度':'')
    return `<div class="name"><span class="avatar">${icon('user',20)}</span>
      <div><div class="planHeading"><h2>主账号</h2>${badge}</div><small>由 Codex 客户端管理</small></div></div>
-     <div class="primaryUsage" role="status" aria-live="polite">
-      ${status?`<span class="${primaryInfo?.Error?'notice warn':'sub'}">${esc(status)}</span>`:`<div class="primaryMeters">${meters}${credits}</div>`}
-      ${extra?`<details><summary>查看分项额度</summary><div class="quotaBox">${extra}</div></details>`:''}
-     </div>
-     <div class="primaryActions"><button type="button" aria-label="刷新主账号额度" data-action="account-primary-refresh" ${loading?'disabled':''}>${icon('refresh')}刷新额度</button>
-     ${q?.At?`<small>${esc(shortTime(q.At))} 更新</small>`:''}</div>`
+     <div class="quotaCell" aria-live="polite">
+      ${status?`<span class="${primaryInfo?.Error?'notice warn':'sub'}">${esc(status)}</span>`:`
+       <button type="button" class="plain planQuota" data-action="account-primary-details" aria-label="查看主账号额度详情" aria-describedby="primaryReadout" title="查看主账号额度详情和重置时间">
+        <span class="quotaReadout" id="primaryReadout">${quotaBar({Codex:codex})}</span>
+       </button>`}
+      <button type="button" class="icon quotaSync" title="刷新主账号额度" aria-label="刷新主账号额度" data-action="account-primary-refresh" ${loading?'disabled':''}>${icon('refresh',16)}</button>
+     </div>`
+ }
+ function primaryDetails(){
+   delete editor.dataset.quota
+   editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">主账号额度</h2><button type="button" data-action="close" class="icon" aria-label="关闭">${icon('close')}</button></div>
+    <div class="panelBody quota"><div class="quotaBox">${quotaDetails(primaryInfo.Limits)}</div></div>
+    <div class="formFoot">${button('close','完成','','primary')}</div>`
+   editor.showModal()
  }
  function drawPrimary(){
    const el=$('#primaryAccount')
@@ -156,7 +162,7 @@ const accountPage=(()=>{
    clearTimeout(resetTimer)
    if(view!=='accounts'||!state)return
    drawPrimary()
-   for(const el of $$('.planQuota')){
+   for(const el of $$('.planRow .planQuota')){
      const q=state.planQuotas?.[el.dataset.id]
      el.querySelector('.quotaReadout').innerHTML=quotaBar(q)
      el.closest('.planRow').querySelector('.planTierSlot').innerHTML=planBadge(q?.Codex)
@@ -321,6 +327,7 @@ const accountPage=(()=>{
 
  async function act(action,id){
    if(action==='account-primary-refresh')return refreshPrimary()
+   if(action==='account-primary-details')return primaryDetails()
    if(waiting)return
    const a=state.accounts.find(a=>a.ID===id)
    waiting=true

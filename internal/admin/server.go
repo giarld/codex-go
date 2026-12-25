@@ -41,6 +41,7 @@ type Server struct {
 	home        integration.Home
 	auth        sessions
 	version     string
+	updates     updateChecker
 	started     time.Time
 	mu          sync.Mutex
 }
@@ -162,6 +163,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, 200, map[string]string{"session": session})
+		return
+	}
+	if action == "update" {
+		reply(w, 200, s.updates.check(r.Context(), s.version))
 		return
 	}
 	if strings.HasPrefix(action, "account/") {

@@ -8,46 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  package:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - run: go mod download
-      - run: go mod verify
-      - name: Build and validate Windows MSI
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.2
-          $env:PATH = "$env:RUNNER_TEMP\wix;$env:PATH"
-          wix extension add -g WixToolset.UI.wixext/5.0.2
-          ./scripts/package-windows.ps1
-      - name: Build and validate universal macOS DMG
-        if: runner.os == 'macOS'
-        run: |
-          ./scripts/package-macos.sh
-          lipo bin/codex-go -verify_arch arm64 x86_64
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-${{ runner.os }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 3
-
   publish:
-    needs: package
+    if: github.repository == 'giarld/codex-go'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -55,25 +17,33 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # gh reads the annotated tag locally.
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: package-*
-          merge-multiple: true
-          path: dist
-      - name: Check both versions and SHA-256 sums before publishing
+      # Both installers are built locally and uploaded to a draft before tagging.
+      - name: Verify draft assets against the annotated tag and publish
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd dist
-          base="codex-go-${GITHUB_REF_NAME#v}"
-          msi="$base-windows-amd64.msi"
-          dmg="$base-macos-universal.dmg"
-          for file in "$msi" "$dmg"; do
-            test -s "$file"
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git cat-file -t "$GITHUB_REF")" = tag
+          grep -Fx "const version = \"${tag#v}\"" cmd/codex-go/main.go
+          cd "$RUNNER_TEMP"
+          git -C "$GITHUB_WORKSPACE" for-each-ref --format='%(contents)' "$GITHUB_REF" > notes.md
+          api="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$api?per_page=100" | jq -e --arg tag "$tag" '
+            [.[] | select(.draft and (.prerelease | not) and .tag_name == $tag)]
+            | select(length == 1) | .[0] | select(.assets | length == 4)' > draft.json
+          base="codex-go-${tag#v}"
+          for file in "$base-windows-amd64.msi" "$base-macos-universal.dmg"; do
+            for asset in "$file" "$file.sha256"; do
+              id=$(jq -er --arg name "$asset" '.assets[] | select(.name == $name and .state == "uploaded" and .size > 0) | .id' draft.json)
+              gh api -H 'Accept: application/octet-stream' "$api/assets/$id" > "$asset"
+            done
             sha256sum "$file" | diff -u "$file.sha256" -
+            grep -Fx -f "$file.sha256" notes.md
           done
-          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-from-tag \
-            --title "codex-go $GITHUB_REF_NAME" \
-            "$msi" "$msi.sha256" "$dmg" "$dmg.sha256"
+          gh api --method PATCH "$api/$(jq -er '.id' draft.json)" \
+            -f name="codex-go $tag" -F body=@notes.md -F draft=false --jq .html_url
