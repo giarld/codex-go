@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>codex-go · 本地管理台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/admin/app.css">
+<link rel="stylesheet" href="/admin/usage.css">
+<script defer src="/admin/usage.js"></script>
+<script defer src="/admin/accounts.js"></script>
+<script defer src="/admin/app.js"></script>
+</head>
+<body>
+<header><div class="bar">
+<div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#007863"/><g fill="none" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12l6 6-6 6M19 24h8M20 12h6v6M26 12l-7 7"/></g></svg>codex-go</div>
+<nav aria-label="管理页面"></nav>
+<div class="actions"><span class="status" id="status">正在连接</span><button id="theme" class="icon" aria-label="切换主题"></button></div>
+</div></header>
+<main><div id="page" aria-live="polite"><p>正在验证本机登录…</p></div>
+<footer hidden><span id="info"></span><button class="plain" data-action="stop">停止网关</button></footer>
+</main>
+<dialog id="editor" aria-labelledby="editor-title"></dialog>
+<dialog id="confirm" aria-labelledby="confirm-title"></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

@@ -1,0 +1,72 @@
+.range{display:flex;padding:3px;gap:2px;border:1px solid var(--line);border-radius:10px;background:var(--muted)}
+.range button,.legend button{min-height:34px;padding:5px 12px;font-size:13px;background:transparent;color:var(--sub);border:1px solid transparent;border-radius:7px}
+.range button[aria-pressed=true]{color:var(--green);border-color:var(--line);background:var(--card);box-shadow:var(--shadow)}
+.range button:hover,.legend button:hover{color:var(--text);background:var(--card);border-color:var(--line)}
+#usageBody{font-variant-numeric:tabular-nums}
+#usageBody[aria-busy]{opacity:.65}
+#usageBody .notice{margin-bottom:16px}
+.usageMetrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-bottom:1px solid var(--line)}
+.usageMetrics button{border:0;border-right:1px solid var(--line);border-radius:0;text-align:left;display:block;white-space:normal;padding:17px 22px;color:var(--sub);font-weight:500}
+.usageMetrics button:last-child{border:0}
+.usageMetrics button[aria-pressed=true]{color:var(--green);box-shadow:inset 0 -3px var(--accent);background:var(--soft)}
+.usageMetrics button:focus-visible{outline-offset:-4px}
+.usageMetrics b{display:block;color:var(--text);font-size:clamp(20px,2.1vw,27px);font-weight:600;letter-spacing:-.7px;overflow-wrap:anywhere}
+.usageMetrics button[aria-pressed=true] b{color:var(--green)}
+.trendHead{flex-wrap:wrap;padding:20px 24px 12px}
+.trendHead h2{display:inline;margin-right:12px}
+.legend{gap:4px}
+.legend button{padding:4px 9px;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.legend button[aria-pressed=true]{background:var(--muted);color:var(--text);border-color:var(--line)}
+.legend button:first-child[aria-pressed=true]{color:var(--green);background:var(--soft);border-color:transparent}
+#plot{height:255px;position:relative;margin:8px 22px 20px}
+.usagePlot{display:block;width:100%;height:100%;touch-action:pan-y;cursor:crosshair}
+.usagePlot text{fill:var(--sub);font-size:12px}
+.plotTip{position:absolute;top:6px;background:var(--card);color:var(--text);padding:12px 15px;border:1px solid var(--line);box-shadow:0 4px 20px #0c262224;border-radius:10px;min-width:min(195px,100%);max-width:min(280px,100%);pointer-events:none;font-size:13px}
+.plotTip strong{font-weight:500;color:var(--sub)}
+.plotTip div{display:flex;align-items:center;gap:8px;margin-top:6px;overflow-wrap:anywhere}
+.plotTip b{margin-left:auto}
+.noSeries{height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;color:var(--sub);font-size:14px;background:var(--muted);border-radius:10px}
+.breakdown table{white-space:normal;text-align:right;overflow-wrap:anywhere}
+.breakdown :is(td,th){padding-inline:16px}
+.breakdown th:first-child{padding-left:23px;text-align:left;width:21%}
+.breakdown :is(td,th):last-child{padding-right:23px}
+.breakdown tbody th{background:inherit;font-size:14px;color:var(--text)}
+.breakdown td small{display:block;font-size:12px;font-weight:400}
+.breakdown td:last-child{color:var(--green);font-weight:600}
+.breakdown .subtotal{background:var(--muted)}
+.usageNote{padding:14px 23px;border-top:1px solid var(--line)}
+@media(max-width:950px){
+ .usageMetrics button{padding:14px}
+ .breakdown :is(td,th){padding-inline:8px}
+ .breakdown th:first-child{width:18%;padding-left:14px}
+ .breakdown :is(td,th):last-child{padding-right:14px}
+}
+@media(max-width:730px){
+ .usageTitle .chips{width:100%;justify-content:space-between;gap:4px}
+ .range button{font-size:12px;padding:5px 7px}
+ #refreshUsage{padding:6px 10px;min-height:42px;gap:5px}
+ .usageMetrics{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .usageMetrics button{grid-column:span 2;padding:11px 10px;font-size:12px}
+ .usageMetrics button:nth-child(-n+2){grid-column:span 3;border-bottom:1px solid var(--line)}
+ .usageMetrics button:nth-child(2){border-right:0}
+ .usageMetrics b{font-size:17px;letter-spacing:-.4px}
+ .trendHead{padding:14px 14px 6px;gap:10px}
+ .trendHead h2{font-size:16px}
+ .legend{gap:2px}
+ .legend button{padding-inline:7px;font-size:12px;gap:5px}
+ #plot{height:205px;margin:8px 12px 14px}
+ .usagePlot text{font-size:10px}
+ .breakdown table,.breakdown :is(tbody,td,th){display:block}
+ .breakdown thead{display:none}
+ .breakdown tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:12px 15px 15px;border-top:1px solid var(--line);text-align:left}
+ .breakdown th:first-child,.breakdown td,.breakdown td:last-child{border:0;padding:0;text-align:left}
+ .breakdown th:first-child{grid-column:1/-1;width:auto}
+ .breakdown td::before{content:attr(data-label);display:block;font-size:12px;color:var(--sub);font-weight:400}
+ .breakdown .name small{display:inline;margin-left:8px}
+ .breakdown .name{gap:8px}
+ .usageNote{padding:12px 15px}
+}
+@media(max-width:380px){
+ .breakdown tr{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .range button{padding-inline:5px}
+}

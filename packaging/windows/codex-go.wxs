@@ -1,0 +1,107 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="codex-go" Manufacturer="codex-go" Version="$(Version)"
+           UpgradeCode="F79A7F5C-829A-495D-8AD2-9525E42BC9FD" Scope="perUser"
+           Language="2052" Codepage="936" InstallerVersion="500">
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="已安装更新版本的 codex-go。" />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="codex_go.ico" SourceFile="cmd\codex-go\icons\tray.ico" />
+    <Property Id="ARPPRODUCTICON" Value="codex_go.ico" />
+    <Property Id="INSTALLLEVEL" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="codex-go">
+        <Directory Id="Notices" Name="third_party" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenu" Name="codex-go" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Main" Title="codex-go" Level="1" AllowAbsent="no">
+      <Component Id="Gateway" Directory="INSTALLFOLDER" Guid="855E6E67-21EC-48D8-B003-140A5CC7822E">
+        <File Id="GatewayExe" Source="$(GatewayExe)" />
+        <RegistryValue Root="HKCU" Key="Software\codex-go\Installer" Name="Version"
+                       Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        <RemoveFolder Id="RemoveApp" On="uninstall" />
+      </Component>
+      <Component Id="Licenses" Directory="Notices" Guid="3370387A-243F-4191-8246-E16B8518F79B">
+        <?foreach License in $(Licenses) ?>
+          <File Source="third_party\$(License)" />
+        <?endforeach?>
+        <RegistryValue Root="HKCU" Key="Software\codex-go\Installer" Name="Licenses"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveNotices" On="uninstall" />
+      </Component>
+      <Component Id="Menu" Directory="AppMenu" Guid="EB78D238-C8D3-4DC4-B6E7-EDB86B70FAA4">
+        <Shortcut Id="Launch" Name="codex-go" Target="[INSTALLFOLDER]codex-go.exe" WorkingDirectory="INSTALLFOLDER"
+                  Icon="codex_go.ico" Description="打开 codex-go 管理台" />
+        <Shortcut Id="Uninstall" Name="卸载 codex-go" Target="[SystemFolder]msiexec.exe"
+                  Arguments="/x [ProductCode]" Description="请先恢复官方直连、关闭跟随系统启动并停止网关" />
+        <RegistryValue Root="HKCU" Key="Software\codex-go\Installer" Name="Menu"
+                       Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveMenu" On="uninstall" />
+      </Component>
+    </Feature>
+    <Feature Id="DesktopShortcut" Title="桌面快捷方式" Level="2">
+      <Component Id="Desktop" Directory="DesktopFolder" Guid="641435A7-BAD0-4E94-8153-134DA408502F">
+        <Shortcut Id="LaunchDesktop" Name="codex-go" Target="[INSTALLFOLDER]codex-go.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="codex_go.ico" Description="打开 codex-go 管理台" />
+        <RegistryValue Root="HKCU" Key="Software\codex-go\Installer" Name="Desktop"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </Feature>
+
+    <!-- Preserve an installed or migrated feature selection on the options page. -->
+    <SetProperty Id="DesktopSelected" Value="1" After="MigrateFeatureStates" Sequence="ui"
+                 Condition="!DesktopShortcut = 3 OR &amp;DesktopShortcut = 3" />
+    <UIRef Id="WixUI_Common" />
+    <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Microsoft YaHei UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Microsoft YaHei UI" Size="10" Bold="yes" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Microsoft YaHei UI" Size="12" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="codex-go 安装向导">
+        <Control Id="Title" Type="Text" X="20" Y="18" Width="330" Height="21"
+                 Text="{\WixUI_Font_Title}codex-go [ProductVersion]　安装选项" />
+        <Control Id="Path" Type="Text" X="20" Y="53" Width="330" Height="43"
+                 Text="仅为当前用户安装到 [INSTALLFOLDER]" />
+        <Control Id="Menu" Type="Text" X="20" Y="98" Width="330" Height="20"
+                 Text="安装后可从开始菜单打开管理台或卸载程序。" />
+        <Control Id="Desktop" Type="CheckBox" X="20" Y="125" Width="330" Height="18"
+                 Property="DesktopSelected" CheckBoxValue="1" Text="创建桌面快捷方式" />
+        <Control Id="Note" Type="Text" X="20" Y="170" Width="330" Height="48"
+                 Text="更新前请先停止网关。卸载前请先恢复官方直连、关闭跟随系统启动并停止网关。卸载会保留配置和备份。" />
+        <Control Id="Line" Type="Line" X="0" Y="234" Width="370" Height="1" />
+        <Control Id="Apply" Type="PushButton" X="227" Y="243" Width="64" Height="18" Default="yes" Text="确认安装">
+          <Publish Event="AddLocal" Value="DesktopShortcut" Condition="DesktopSelected" />
+          <Publish Event="Remove" Value="DesktopShortcut"
+                   Condition="NOT DesktopSelected AND (!DesktopShortcut = 3 OR &amp;DesktopShortcut = 3)" />
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="297" Y="243" Width="56" Height="18" Cancel="yes" Text="取消">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="OptionsDlg" Before="ProgressDlg" Condition="NOT Installed AND NOT RESUME" />
+      </InstallUISequence>
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="ChangeButton" Event="NewDialog" Value="OptionsDlg" Order="2" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" />
+    </UI>
+  </Package>
+</Wix>

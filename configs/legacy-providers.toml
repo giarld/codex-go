@@ -1,0 +1,56 @@
+# 0.4.1 及以前的预置项，仅用于识别旧版未修改的示例和测试。
+[providers.echo]
+enabled = false
+name = "Echo"
+type = "openai-responses"
+base_url = "https://echo.example.invalid/v1"
+api_key_env = "ECHO_LITELLM_KEY"
+# 仅访问受信任的内网才打开 allow_private。
+# HTTP 会明文传输密钥与对话，还要单独打开 allow_http。
+allow_private = false
+allow_http = false
+# 仅在本机模拟时可开 allow_loopback。
+allow_loopback = false
+
+[[providers.echo.models]]
+enabled = true
+id = "gpt-6.3-astra"
+alias = "astra"
+display_name = "Echo / GPT-6.3 Astra"
+context_window = 128000
+reasoning_efforts = ["low", "medium", "high"]
+default_effort = "medium"
+image_input = true
+reasoning_summary = true
+priority = 10
+
+[[providers.echo.models]]
+enabled = false
+id = "gpt-6.2-sol"
+context_window = 64000
+
+[providers.x567]
+enabled = false
+name = "X567"
+type = "openai-responses"
+base_url = "https://x567.example.invalid/v1"
+api_key_env = "X567_API_KEY"
+
+[[providers.x567.models]]
+enabled = true
+id = "gpt-6.3-astra"
+context_window = 64000
+priority = 20
+
+[providers.to-token]
+enabled = false
+name = "ToToken"
+type = "openai-responses"
+base_url = "https://totoken.example.invalid/v1"
+api_key_env = "TOTOKEN_API_KEY"
+
+[[providers.to-token.models]]
+enabled = true
+id = "gpt-6.3-astra"
+context_window = 64000
+priority = 30
