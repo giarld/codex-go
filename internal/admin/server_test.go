@@ -126,6 +126,22 @@ func TestAdministration(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatal("cross origin")
 	}
+	cache := []byte(`{"models":[{"slug":"native","visibility":"list"},{"slug":"internal","visibility":"hide"}]}`)
+	if err := os.WriteFile(filepath.Join(nativeDir, "models_cache.json"), cache, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A primary account alone can publish its official catalog.
+	official, err := s.home.Inspect(g.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	revisions := `"Revision":"` + official.Revision + `","GatewayRevision":"` + g.Config().Revision + `"`
+	post("integrate", `{`+revisions+`}`, 409)
+	post("integrate", `{"Confirm":true,`+revisions+`}`, 200)
+	if data, err := os.ReadFile(official.Catalog); err != nil || !bytes.Equal(data, cache) {
+		t.Fatal("expected only the official catalog", err)
+	}
+	post("restore", `{"Confirm":true}`, 200)
 	t.Setenv("MOCK_KEY", "fake-secret-never-return")
 	b := `{"ID":"fake","Revision":"` + g.Config().Revision + `","Provider":{"Type":"openai-responses","Name":"Test","Enabled":true,"BaseURL":"https://example.org/v1","KeyEnv":"MOCK_KEY","Models":[{"ID":"name","Enabled":true}]}}`
 	if strings.Contains(post("save", b, 200), "fake-secret-never-return") {
@@ -155,9 +171,6 @@ func TestAdministration(t *testing.T) {
 	post("visibility", `{"ID":"fake/name","Visible":true,"Revision":"`+hidden.Revision+`"}`, 200)
 	if !hidden.HiddenModels["fake/name"] || len(g.Config().HiddenModels) != 0 {
 		t.Fatal("showing a model did not preserve snapshot isolation")
-	}
-	if err := os.WriteFile(filepath.Join(nativeDir, "models_cache.json"), []byte(`{"models":[{"slug":"native","visibility":"list"},{"slug":"internal","visibility":"hide"}]}`), 0600); err != nil {
-		t.Fatal(err)
 	}
 	revision := g.Config().Revision
 	order := func(ids string, want int) {

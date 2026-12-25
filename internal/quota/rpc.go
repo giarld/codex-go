@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -68,14 +69,19 @@ func appServerCommand(ctx context.Context, exe, home string, primary bool) *exec
 		// Respect the client's credential store and OS profile. Never pass
 		// provider keys, and keep discovery off the mixed-model gateway.
 		args = append(args, "-c", "openai_base_url=\"https://chatgpt.com/backend-api/codex\"")
-		for _, key := range []string{"HOME", "USERPROFILE"} {
-			if value := os.Getenv(key); value != "" {
-				env = append(env, key+"="+value)
-			}
-		}
 	} else {
 		args = append(args, "-c", "cli_auth_credentials_store=\"keyring\"")
-		env = append(env, "HOME="+home, "USERPROFILE="+home)
+	}
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		value := home
+		// macOS looks up the default Keychain relative to HOME. Keep the
+		// user's HOME while CODEX_HOME and the working directory stay isolated.
+		if primary || (runtime.GOOS == "darwin" && key == "HOME") {
+			value = os.Getenv(key)
+		}
+		if value != "" {
+			env = append(env, key+"="+value)
+		}
 	}
 	cmd := exec.CommandContext(ctx, exe, args...)
 	hideConsole(cmd)

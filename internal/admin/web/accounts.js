@@ -86,6 +86,23 @@ const accountPage=(()=>{
    const credits=q.Balance!=null?`<div><div class="line"><strong>积分余额</strong><span>${num(q.Balance)}</span></div>${q.BalanceAt?`<small>记录于 ${esc(shortTime(q.BalanceAt))}</small>`:''}</div>`:''
    return windows+credits
  }
+ function requestTiming(t){
+   if(!t)return ''
+   const duration=ms=>ms>=1000?(ms/1000).toFixed(2)+' 秒':num(ms)+' 毫秒'
+   const row=(label,ms)=>Number.isFinite(ms)?`<div class="line"><span>${label}</span><strong>${duration(ms)}</strong></div>`:''
+   const first=t.FirstTextMS!=null?' · 首字 '+duration(t.FirstTextMS):t.FirstToolMS!=null?' · 首个工具调用 '+duration(t.FirstToolMS):''
+   const cache=t.CachedTokens!=null?'，其中缓存 '+num(t.CachedTokens):''
+   return `<details class="spacer"><summary>转发耗时 ${duration(t.TotalMS)}${first}</summary>
+    <div class="quotaBox">
+     ${t.Reused?'<span>复用 WebSocket 连接</span>':row('账号授权',t.AuthMS)+row('WebSocket 握手',t.HandshakeMS)}
+     ${row('读取与校验请求',t.PrepareMS)}
+     <small>${t.Incremental?'增量请求':'未引用上一响应'} · 压缩前 ${num(t.BodyBytes)} 字节</small>
+     ${t.InputTokens!=null?`<small>Token：输入 ${num(t.InputTokens)}${cache} · 输出 ${num(t.OutputTokens)}</small>`:''}
+     ${row('收到首个响应事件',t.FirstEventMS)}${row('收到首段正文',t.FirstTextMS)}${row('收到首个完整工具调用',t.FirstToolMS)}
+     ${row('转发结束',t.TotalMS)}
+     <small>响应事件、正文、工具调用和结束时间均从开始向上游发送算起，包含网络等待，不含授权、握手和请求校验。</small>
+    </div></details>`
+ }
  // The primary account belongs to the client. Keep its usage only while
  // this page is open, outside the linked account list and login actions.
  let primaryInfo,primaryLoading=false,primaryVisit=0
@@ -190,6 +207,7 @@ const accountPage=(()=>{
      <div class="line"><div>${planHeading(a,c)}<small>${esc(a.Hint||'ChatGPT')}</small></div>${pill(status,style)}</div>
      <div class="quotaBox spacer">${codexControls(a,c)}</div>
      ${q?`<p class="sub spacer">最近请求 · ${esc(q.Model)}${q.Transport?' · '+esc(q.Transport):''} · ${esc(new Date(q.At).toLocaleString('zh-CN'))}</p>`:''}
+     ${requestTiming(q?.Timing)}
      <p class="spacer">${detail}</p>
      ${checks?`<div class="quotaBox spacer"><h3>推理响应记录</h3>${checks}</div>`:q&&!c?'<p class="sub">本机暂无从推理响应中读到的额度数据。</p>':''}
      <div class="spacer">${usageLink}<p class="sub">请核对浏览器登录的账号和工作区。额度以当前工作区为准。</p></div>

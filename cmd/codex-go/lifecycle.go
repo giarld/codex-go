@@ -12,35 +12,76 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"time"
 
 	"codex-go/internal/admin"
 	"codex-go/internal/config"
+	"codex-go/internal/filelock"
 	"codex-go/internal/integration"
+	"codex-go/internal/secure"
 )
 
-func manageWeb(dir, addr, action string, out output) error {
-	key, err := verifiedWebKey(dir, addr)
+const webStartupTimeout = 2 * time.Minute
+
+// A login agent may own the TCP port for the entire Keychain prompt. Serialize
+// the port probe with startup, not with the lifetime of the running gateway.
+func lockWebStartup(dir string) (func(), error) {
+	if runtime.GOOS != "darwin" {
+		return func() {}, nil
+	}
+	f, err := filelock.Acquire(filepath.Join(dir, instanceFile+".lock"), webStartupTimeout)
+	if errors.Is(err, filelock.ErrBusy) {
+		return nil, errors.New("等待后台网关启动超时，请检查 macOS 钥匙串授权提示")
+	}
 	if err != nil {
-		// A crash can leave a stale marker. Only start fresh if the port is free.
-		ln, bindErr := net.Listen("tcp4", addr)
-		if bindErr == nil {
-			ln.Close()
-			if action == "stop" {
-				out.print("网关未运行", map[string]any{"command": action, "ok": true, "address": addr})
-				return nil
+		return nil, err
+	}
+	return sync.OnceFunc(func() { f.Close() }), nil
+}
+
+func manageWeb(dir, addr, action string, out output) error {
+	// Check for a live listener before trying to decrypt a crash remnant.
+	desktop := runtime.GOOS == "darwin" && !out.json && (action == "" || action == "web")
+	var key string
+	unlock, err := lockWebStartup(dir)
+	if err != nil {
+		return err
+	}
+	ln, bindErr := net.Listen("tcp4", addr)
+	if bindErr == nil {
+		ln.Close()
+	}
+	unlock()
+	if bindErr == nil {
+		if action == "stop" {
+			out.print("网关未运行", map[string]any{"command": action, "ok": true, "address": addr})
+			return nil
+		}
+	} else {
+		if desktop {
+			if marker, err := os.ReadFile(filepath.Join(dir, instanceFile)); err == nil {
+				if handled, err := requestReopen(addr, string(marker)); handled {
+					return err
+				}
 			}
-		} else if !os.IsNotExist(err) {
-			return err
-		} else if action == "stop" && config.ValidToken(os.Getenv(config.AdminEnv)) {
+		}
+		key, err = verifiedWebKey(dir, addr)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return err
+			}
+			if action != "stop" {
+				return errors.New("网关端口已被占用，无法验证 Web 实例")
+			}
+			if !config.ValidToken(os.Getenv(config.AdminEnv)) {
+				return errors.New("端口已占用，未找到当前用户的 Web 实例。独立 API 模式请使用管理密钥执行 stop")
+			}
 			if err := checkHealth(addr); err != nil {
 				return err
 			}
 			return control(addr, action, out)
-		} else if action == "stop" {
-			return errors.New("端口已占用，未找到当前用户的 Web 实例。独立 API 模式请使用管理密钥执行 stop")
-		} else {
-			return errors.New("网关端口已被占用，无法验证 Web 实例")
 		}
 	}
 
@@ -65,8 +106,8 @@ func manageWeb(dir, addr, action string, out output) error {
 		}
 	}
 	if child != nil {
-		key, err = startWeb(child, dir, addr)
-		if err != nil {
+		key, err = startWeb(child, dir, addr, desktop)
+		if err != nil || desktop {
 			return err
 		}
 	}
@@ -142,24 +183,89 @@ func stopWeb(dir, addr, key string) error {
 	return errors.New("等待网关退出超时，请检查 codex-go status")
 }
 
-func startWeb(child *exec.Cmd, dir, addr string) (string, error) {
+func startWeb(child *exec.Cmd, dir, addr string, desktop bool) (string, error) {
+	path := filepath.Join(dir, instanceFile)
+	var previous []byte
+	if runtime.GOOS == "darwin" {
+		// A crash may have left a marker. Don't prompt for its key again.
+		previous, _ = os.ReadFile(path)
+	}
 	// Leave all standard streams disconnected. No login URL goes to the caller.
 	if err := child.Start(); err != nil {
 		return "", fmt.Errorf("无法启动后台网关：%w", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
+
+	var key string
+	if runtime.GOOS == "darwin" {
+		// Let the gateway finish interactive approval before checking readiness.
+		marker, err := waitWebMarker(path, previous, done)
+		if err != nil {
+			return "", err
+		}
+		if desktop {
+			if handled, err := requestReopen(addr, string(marker)); handled {
+				return "", err
+			}
+			return "", errors.New("未找到新网关的本机管理入口，请从菜单栏打开管理台")
+		}
+		key, err = secure.Open("web/"+addr, string(marker))
+		if err != nil {
+			return "", fmt.Errorf("无法读取新网关的实例密钥：%w", err)
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for {
 		select {
-		case <-done:
+		case err := <-done:
+			// A duplicate macOS child can also exit after we read the marker.
+			// Still require the live gateway to pass both checks below.
+			if runtime.GOOS == "darwin" && err == nil {
+				continue
+			}
 			return "", errors.New("后台网关提前退出，请运行 codex-go web --foreground 检查启动错误")
 		case <-ctx.Done():
 			return "", errors.New("后台网关启动超时，请检查 codex-go status")
 		case <-time.After(75 * time.Millisecond):
-			if key, err := verifiedWebKey(dir, addr); err == nil && checkHealth(addr) == nil {
-				return key, nil
+			candidate := key
+			if candidate == "" {
+				var err error
+				candidate, err = readWebKey(dir, addr)
+				if err != nil {
+					continue
+				}
+			}
+			if verify("http://"+addr+"/admin", candidate) && checkHealth(addr) == nil {
+				return candidate, nil
+			}
+		}
+	}
+}
+
+// serveWeb publishes a fresh, encrypted marker atomically after Keychain access.
+func waitWebMarker(path string, previous []byte, done <-chan error) ([]byte, error) {
+	timer := time.NewTimer(webStartupTimeout)
+	defer timer.Stop()
+	tick := time.NewTicker(75 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case err, ok := <-done:
+			// Two launchers may both have probed a free port. A duplicate
+			// child exits successfully only after verifying the winner.
+			if ok && err == nil {
+				return os.ReadFile(path)
+			}
+			return nil, errors.New("后台网关提前退出，请检查钥匙串访问权限，或运行 codex-go web --foreground 查看原因")
+		case <-timer.C:
+			return nil, errors.New("等待后台网关启动超时，请检查 macOS 钥匙串授权提示。若菜单栏已有 codex-go 图标，请从菜单中选择「打开管理台」")
+		case <-tick.C:
+			b, err := os.ReadFile(path)
+			if err == nil && !bytes.Equal(b, previous) {
+				return b, nil
 			}
 		}
 	}

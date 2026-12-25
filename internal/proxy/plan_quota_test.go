@@ -45,6 +45,46 @@ func TestPlanQuotaEvents(t *testing.T) {
 	}
 }
 
+func TestLinkedTimingMilestones(t *testing.T) {
+	for _, transport := range []string{"WebSocket", "SSE"} {
+		t.Run(transport, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				timing := &PlanTiming{AuthMS: 2100, HandshakeMS: 500, PrepareMS: 12}
+				m := &measurement{start: time.Now(), quota: &PlanQuota{Timing: timing}}
+				emit := func(data string) {
+					if transport == "WebSocket" {
+						m.observe([]byte(data), true)
+					} else {
+						rewriteEvent([]byte("data: "+data+"\n\n"), "linked", m, &originRecorder{})
+					}
+				}
+				emit(`{"type":"codex.rate_limits"}`)
+				time.Sleep(150 * time.Millisecond)
+				emit(`{"type":"response.created"}`)
+				emit(`{"type":"response.reasoning_summary_text.delta","delta":"private"}`)
+				emit(`{"type":"response.output_text.delta","delta":""}`)
+				emit(`{"type":"response.output_item.done","item":{"type":"reasoning"}}`)
+				if timing.FirstEventMS == nil || *timing.FirstEventMS != 150 || timing.FirstTextMS != nil || timing.FirstToolMS != nil {
+					t.Fatal("mistook metadata or reasoning for output")
+				}
+				time.Sleep(time.Second)
+				emit(`{"type":"response.output_item.done","item":{"type":"function_call","arguments":"private"}}`)
+				time.Sleep(time.Second)
+				emit(`{"type":"response.output_text.delta","delta":"private"}`)
+				time.Sleep(time.Second)
+				emit(`{"type":"response.output_text.delta","delta":"more"}`)
+				emit(`{"type":"response.output_item.done","item":{"type":"custom_tool_call"}}`)
+				if timing.FirstToolMS == nil || *timing.FirstToolMS != 1150 || timing.FirstTextMS == nil || *timing.FirstTextMS != 2150 {
+					t.Fatal("timings must start at send and keep the first event of each kind")
+				}
+				if raw, err := json.Marshal(m.quota); err != nil || bytes.Contains(raw, []byte("private")) || !bytes.Contains(raw, []byte(`"FirstTextMS":2150`)) {
+					t.Fatal("unsafe or missing request timing")
+				}
+			})
+		})
+	}
+}
+
 func TestQuotaRetentionAndMeterIsolation(t *testing.T) {
 	n := &Native{}
 	const id = "chatgpt/mock"

@@ -29,6 +29,7 @@ auth.json
 models_cache.json
 codex-go-catalog.json
 .web-instance
+.web-instance.lock
 .catalog-*
 .codex-go-*
 .env

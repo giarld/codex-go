@@ -323,12 +323,6 @@ func (s *Server) execute(action string, in command) error {
 		if !in.Confirm {
 			return errors.New("请先确认接入风险")
 		}
-		if len(c.Routes) == 0 {
-			plan, err := s.home.Inspect(c)
-			if err != nil || !plan.Active {
-				return errors.New("请先关联有可用模型的订阅账号或启用第三方模型")
-			}
-		}
 		for id, p := range c.Providers {
 			if p.Enabled {
 				if _, err := p.Key(id); err != nil {

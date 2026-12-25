@@ -6,6 +6,9 @@ mkdir -p bin
 stage=$(mktemp -d bin/.codex-go-build.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
 export GOOS=darwin CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0
+# Ad hoc signatures identify a single build. Use the same explicit signing
+# identity across releases to let Keychain recognize the gateway after updates.
+identity=${CODEX_GO_SIGN_IDENTITY:--}
 # Include the target in the Go build cache key as well as the link step.
 target="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
 export CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} $target"
@@ -14,7 +17,7 @@ for arch in arm64 amd64; do
     GOARCH=$arch go build -tags='' -trimpath -ldflags="-s -w" -o "$stage/$arch" ./cmd/codex-go
 done
 lipo -create "$stage/arm64" "$stage/amd64" -output "$stage/codex-go"
-codesign --force --sign - --identifier codex-go "$stage/codex-go"
+codesign --force --sign "$identity" --identifier codex-go "$stage/codex-go"
 codesign --verify --all-architectures "$stage/codex-go"
 version=$("$stage/codex-go" version | sed -n 's/^codex-go \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
 [ -n "$version" ] || { echo "无法识别 codex-go 版本" >&2; exit 1; }
@@ -38,7 +41,7 @@ plutil -replace CFBundleExecutable -string codex-go "$helper/Contents/Info.plist
 plutil -remove CFBundleIconFile "$helper/Contents/Info.plist"
 cp "$stage/codex-go" "$helper/Contents/MacOS/codex-go"
 ln -s ../Helpers/Gateway.app/Contents/MacOS/codex-go "$contents/MacOS/codex-go"
-codesign --force --sign - "$helper"
+codesign --force --sign "$identity" "$helper"
 clang -O2 -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 \
     -framework AppKit packaging/macos/Launcher.m -o "$contents/MacOS/Launcher"
 mkdir -p "$contents/Resources/third_party"
@@ -53,7 +56,7 @@ for size in 16 32 128 256 512; do
     sips -Z "$((size * 2))" "$stage/icon.png" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$contents/Resources/codex-go.icns"
-codesign --force --sign - "$app"
+codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict --all-architectures "$app"
 
 # Replace only an app previously built here. A failed build leaves it intact.

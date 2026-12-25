@@ -4,9 +4,44 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestLinkedProfileEnvironment(t *testing.T) {
+	user, linked := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", user)
+	t.Setenv("USERPROFILE", user)
+	t.Setenv("CODEX_HOME", filepath.Join(user, ".codex"))
+	t.Setenv("OPENAI_API_KEY", "synthetic-primary-key")
+	cmd := appServerCommand(t.Context(), "codex", linked, false)
+	if cmd.Dir != linked || !slices.Contains(cmd.Args, `cli_auth_credentials_store="keyring"`) {
+		t.Fatal("linked login must use its own working directory and the system credential store")
+	}
+	wantHome := linked
+	if runtime.GOOS == "darwin" {
+		wantHome = user
+	}
+	want := map[string]string{"CODEX_HOME": linked, "HOME": wantHome, "USERPROFILE": linked}
+	for _, entry := range cmd.Env {
+		key, value, _ := strings.Cut(entry, "=")
+		switch key {
+		case "OPENAI_API_KEY":
+			t.Fatal("inherited primary API key")
+		case "CODEX_HOME", "HOME", "USERPROFILE":
+			if value != want[key] || value == "" {
+				t.Fatalf("wrong or duplicate %s for linked profile", key)
+			}
+			delete(want, key)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatal("missing profile environment")
+	}
+}
 
 func TestIsolatedLoginURL(t *testing.T) {
 	exe := os.Getenv("CODEX_GO_TEST_CLIENT")

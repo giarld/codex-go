@@ -237,7 +237,8 @@ type responseState struct {
 
 // Publish provenance only on successful completion. The next tool result can
 // arrive as soon as we send the terminal event, before its disk sync finishes.
-func (r *originRecorder) observe(data []byte, streaming bool) {
+// Return the same validated ID to the linked socket for its next create.
+func (r *originRecorder) observe(data []byte, streaming bool) (completedID string) {
 	var event struct {
 		responseState
 		Type     string        `json:"type"`
@@ -277,4 +278,5 @@ func (r *originRecorder) observe(data []byte, streaming bool) {
 		r.cache.remember(r.pending)
 	}
 	r.pending = nil
+	return response.ID
 }

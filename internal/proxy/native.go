@@ -43,6 +43,7 @@ type nativeRoutes struct {
 	official   map[string]bool
 	linked     map[string]bool
 	mu         sync.Mutex
+	lastWarm   time.Time
 	imageTurns map[string]time.Time
 }
 
@@ -188,6 +189,9 @@ func (n *Native) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 405, "GET required")
 			return
 		}
+		// A native catalog read after a long idle period can get a head
+		// start on the next login check without holding up the model list.
+		n.prepareLinked(cfg)
 		n.official.ServeHTTP(w, r)
 		return
 	case "/responses", "/responses/compact", "/images/generations", "/images/edits":
@@ -215,6 +219,7 @@ func (n *Native) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 415, "unsupported encoding")
 		return
 	}
+	started := time.Now()
 	var raw requestSpool
 	defer raw.close()
 	// Capture only the wire bytes. A large Zstd expansion is scanned, not
@@ -274,7 +279,7 @@ func (n *Native) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "关联订阅仅支持 Responses 模型推理，请新建会话或选回原生模型")
 			return
 		}
-		n.linkedHTTP(w, r, cfg, s, model, &raw, encoding)
+		n.linkedHTTP(w, r, cfg, s, model, &raw, encoding, started)
 		return
 	}
 	route, ok := s.cfg.Routes[model]
@@ -340,13 +345,23 @@ func (r *checkedReader) Read(p []byte) (int, error) {
 
 type nativeRequest struct {
 	model    string
-	previous string
+	previous *string
 	warmup   bool
 }
 
 // Scan the complete JSON before routing, including duplicate keys inside
 // input, without making a second copy of the image-heavy history.
 func nativeModel(src io.Reader, socket bool) (nativeRequest, error) {
+	req, err := scanNative(src, socket, nil)
+	if err == nil && req.model == "" {
+		err = errModel
+	}
+	return req, err
+}
+
+// A linked socket already has a fixed destination. It can stage sanitized
+// fields during the routing scan, even when model is the very last field.
+func scanNative(src io.Reader, socket bool, field func(string, *jsontext.Decoder) error) (nativeRequest, error) {
 	var req nativeRequest
 	d := jsontext.NewDecoder(src)
 	if tok, err := d.ReadToken(); err != nil || tok.Kind() != '{' {
@@ -359,6 +374,9 @@ func nativeModel(src io.Reader, socket bool) (nativeRequest, error) {
 			return req, errJSON
 		}
 		name := key.String()
+		if socket && name == "generate" {
+			req.warmup = d.PeekKind() == 'f'
+		}
 		switch {
 		case strings.EqualFold(name, "model"):
 			if name != "model" {
@@ -375,12 +393,7 @@ func nativeModel(src io.Reader, socket bool) (nativeRequest, error) {
 				return req, errJSON
 			}
 			if value.Kind() == '"' {
-				req.previous = value.String()
-			}
-		case socket && name == "generate":
-			req.warmup = d.PeekKind() == 'f'
-			if err := d.SkipValue(); err != nil {
-				return req, errJSON
+				req.previous = new(value.String())
 			}
 		case socket && strings.EqualFold(name, "type"):
 			if name != "type" {
@@ -391,6 +404,10 @@ func nativeModel(src io.Reader, socket bool) (nativeRequest, error) {
 				return req, errJSON
 			}
 			kind = value.String()
+		case field != nil:
+			if err := field(name, d); err != nil {
+				return req, err
+			}
 		default:
 			if err := d.SkipValue(); err != nil {
 				return req, errJSON
@@ -402,9 +419,6 @@ func nativeModel(src io.Reader, socket bool) (nativeRequest, error) {
 	}
 	if _, err := d.ReadToken(); err != io.EOF || (socket && kind != "response.create") {
 		return req, errJSON
-	}
-	if req.model == "" {
-		return req, errModel
 	}
 	return req, nil
 }

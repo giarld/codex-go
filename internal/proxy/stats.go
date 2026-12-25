@@ -103,6 +103,9 @@ func hasStats(data []byte) bool {
 
 // observe returns whether the event ended a streaming response.
 func (m *measurement) observe(data []byte, streaming bool) bool {
+	if streaming && m.needsTiming(data) {
+		m.timeEvent(data)
+	}
 	if !hasStats(data) && !m.hasQuotaFrame(data) {
 		return false
 	}

@@ -19,12 +19,65 @@ type PlanQuota struct {
 	At                 time.Time
 	StartedAt          time.Time `json:",omitzero"`
 	Model              string
-	Transport          string `json:",omitempty"`
+	Transport          string      `json:",omitempty"`
+	Timing             *PlanTiming `json:",omitempty"`
 	Status             string
 	Primary, Secondary *QuotaWindow
 	Balance            *float64
 	BalanceAt          time.Time    `json:",omitzero"`
 	Additional         []QuotaGroup `json:",omitempty"`
+}
+
+// Only the most recent linked request is kept in memory. Setup can precede
+// the first create (even by minutes), so never add it to the stream time.
+type PlanTiming struct {
+	AuthMS, HandshakeMS, PrepareMS          int64
+	Reused, Incremental                     bool
+	BodyBytes                               int64
+	InputTokens, CachedTokens, OutputTokens *int64 `json:",omitempty"`
+	FirstEventMS, FirstTextMS, FirstToolMS  *int64 `json:",omitempty"`
+	TotalMS                                 int64
+}
+
+// Look only for milestones we haven't already seen. In particular, avoid
+// unmarshaling every streamed text or reasoning delta for timing.
+func (m *measurement) needsTiming(data []byte) bool {
+	if m.quota == nil || m.quota.Timing == nil {
+		return false
+	}
+	t := m.quota.Timing
+	return t.FirstEventMS == nil ||
+		t.FirstTextMS == nil && bytes.Contains(data, []byte("response.output_text.delta")) ||
+		t.FirstToolMS == nil && bytes.Contains(data, []byte("response.output_item.done"))
+}
+
+func (m *measurement) timeEvent(data []byte) {
+	ms := time.Since(m.start).Milliseconds()
+	var e struct {
+		Type  string
+		Delta json.RawMessage
+		Item  struct{ Type string }
+	}
+	if json.Unmarshal(data, &e) != nil || !strings.HasPrefix(e.Type, "response.") && e.Type != "error" {
+		return
+	}
+	t := m.quota.Timing
+	if t.FirstEventMS == nil {
+		t.FirstEventMS = &ms
+	}
+	switch e.Type {
+	case "response.output_text.delta":
+		if t.FirstTextMS == nil && len(e.Delta) > 2 && e.Delta[0] == '"' {
+			t.FirstTextMS = &ms
+		}
+	case "response.output_item.done":
+		switch e.Item.Type {
+		case "function_call", "custom_tool_call", "tool_search_call", "local_shell_call":
+			if t.FirstToolMS == nil {
+				t.FirstToolMS = &ms
+			}
+		}
+	}
 }
 
 // Keep the upstream identifier private. A separate meter is never the

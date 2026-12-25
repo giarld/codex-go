@@ -48,13 +48,12 @@ button.planQuota{gap:10px;min-width:0;width:100%;padding:5px 8px;text-align:left
 .quotaBox{display:grid;gap:12px;background:var(--muted);padding:16px;border-radius:12px}
 .quotaWindow progress{width:100%;height:10px;accent-color:var(--accent)}
 .quota .sub,.quotaWindow small{display:block;margin-top:5px}
-.hero button+button{margin-left:10px}
 button[hidden]{display:none}
 .brand{letter-spacing:-.8px;font:700 22px "Segoe UI",sans-serif;gap:10px;white-space:nowrap}
 nav{gap:18px}
 @media(max-width:1000px){.primaryPlan,.plans .planRow{grid-template-columns:minmax(0,1.4fr) 1fr 210px}.plans .chips{grid-column:1/-1}.bar nav{gap:10px}.tab svg{display:none}}
 @media(max-width:730px){.bar nav{gap:0}.primaryPlan,.plans .planRow{grid-template-columns:minmax(0,1fr)}.primaryPlan .name{grid-column:auto}.plans .chips{gap:2px}button.planQuota{padding:10px;background:var(--muted);border-color:var(--line)}}
-@media(max-width:400px){.bar nav .tab{font-size:13px;padding-inline:0}.hero button+button{margin-left:4px}}
+@media(max-width:400px){.bar nav .tab{font-size:13px;padding-inline:0}}
 button,input,select,textarea{font:inherit;color:inherit}
 button{background:var(--card);cursor:pointer;justify-content:center;border:1px solid var(--line);border-radius:9px;min-height:42px;padding:8px 16px;transition:background .15s,border-color .15s,opacity .15s;white-space:nowrap;font-weight:550;font-size:14px;gap:8px}
 button:hover{background:var(--muted);border-color:var(--sub)}
@@ -93,7 +92,8 @@ h2{font-size:18px;line-height:1.5}h3{font-size:15px}
 .hero{position:relative;isolation:isolate;background:linear-gradient(105deg,var(--hero) 10%,var(--soft) 95%);border-color:var(--grid);padding:26px 30px}
 .hero h2{font-size:23px;margin:6px 0}
 .hero .sub{font-size:14px;max-width:60%}
-.hero button{margin-top:18px}
+.heroActions{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;width:fit-content;gap:10px;margin-top:18px}
+@media(max-width:359px){.heroActions svg{display:none}}
 .hero .diagram{position:absolute;right:2%;top:50%;transform:translateY(-50%);width:36%;max-width:385px;z-index:-1;color:var(--green)}
 .kicker{font-size:12px;letter-spacing:.8px;font-weight:650;color:var(--green)}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:20px 0;margin:20px 0}
@@ -157,17 +157,18 @@ pre{white-space:pre-wrap;background:var(--muted);padding:16px;border-radius:10px
 #orderList li{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line);scroll-margin-block:85px;cursor:grab;counter-increment:position}
 #orderList li::before{content:counter(position);min-width:2ch;text-align:right;color:var(--sub);font-size:13px;font-variant-numeric:tabular-nums}
 #orderList li:hover{background:var(--muted)}
+#orderList li:hover .pill{background:var(--card)}
 #orderList .grip{color:var(--sub)}
 #orderList .grip svg{stroke-width:3}
-#orderList .orderName{flex:1;min-width:0;font-size:14px;font-weight:600;overflow-wrap:anywhere}
+#orderList .orderName{min-width:0;font-size:14px;font-weight:600;overflow-wrap:anywhere}
 #orderList small{display:block;font-size:12px}
-#orderList .pill{max-width:22%;overflow-wrap:anywhere}
-#orderList button{width:36px;min-height:36px}
+#orderList .pill{flex:none;margin-right:auto;max-width:22%;overflow-wrap:anywhere}
+#orderList button{flex:none;width:36px;min-height:36px}
 #orderList button:disabled{opacity:.28}
 #orderList .dragging{opacity:.4}
 #orderList .before{box-shadow:inset 0 2px var(--ring)}
 #orderList .after{box-shadow:inset 0 -2px var(--ring)}
-@media(max-width:540px){.catalogTools{width:100%}#filter{flex:1}#orderList li{gap:3px}#orderList .pill{padding-inline:5px}#orderList .grip{display:none}}
+@media(max-width:540px){.catalogTools{width:100%}#filter{flex:1}#orderList li{gap:3px}#orderList li::before{margin-right:5px}#orderList .pill{padding-inline:5px}#orderList .grip{display:none}}
 .catalog{white-space:normal;overflow-wrap:anywhere}
 .catalog th,.catalog td:last-child{white-space:nowrap}
 .catalog th:nth-last-child(2){text-align:center}

@@ -79,7 +79,17 @@ func New(path string) (*Gateway, error) {
 	return NewManaged(path, "")
 }
 func NewManaged(path, token string) (*Gateway, error) {
-	s, err := prepare(path, token)
+	c, err := config.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	return NewManagedFromConfig(path, token, c)
+}
+
+// NewManagedFromConfig uses the same validated snapshot that the Web
+// listener bound before unlocking local secrets.
+func NewManagedFromConfig(path, token string, c *config.Config) (*Gateway, error) {
+	s, err := build(c, token, token != "")
 	if err != nil {
 		return nil, err
 	}

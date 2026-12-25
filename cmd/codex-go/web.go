@@ -36,44 +36,65 @@ func presentWeb(addr, key string, open bool, out output) error {
 }
 
 func serveWeb(dir string, home integration.Home, out output, background bool) error {
-	g, err := proxy.NewManaged(filepath.Join(dir, "config.toml"), rand.Text()+rand.Text())
+	path := filepath.Join(dir, "config.toml")
+	cfg, err := config.Load(path)
 	if err != nil {
 		return err
 	}
-	runtimeFile := filepath.Join(dir, instanceFile)
-	var protected string
-	defer func() {
-		// restart waits for the marker to disappear. Flush the final usage
-		// snapshot before allowing the next instance to read it.
-		g.Close()
-		if protected != "" {
-			// Another instance may already own the port while we drain.
-			if current, err := os.ReadFile(runtimeFile); err == nil && string(current) == protected {
-				_ = os.Remove(runtimeFile)
-			}
-		}
-	}()
-	ln, err := net.Listen("tcp4", g.Addr())
+	addr := cfg.Server.Addr()
+	unlock, err := lockWebStartup(dir)
 	if err != nil {
-		if key, e := verifiedWebKey(dir, g.Addr()); e == nil {
+		return err
+	}
+	defer unlock()
+	ln, err := net.Listen("tcp4", addr)
+	if err != nil {
+		unlock()
+		if key, e := verifiedWebKey(dir, addr); e == nil {
 			if background {
 				return nil
 			}
-			return presentWeb(g.Addr(), key, false, out)
+			return presentWeb(addr, key, false, out)
 		}
 		return errors.New("网关端口已被占用，请先退出旧服务，或检查 .codex-go 的端口配置")
 	}
 	defer ln.Close()
+	// On macOS this unlocks the process-wide protector once. If access
+	// is denied, stop before trying every encrypted provider separately.
 	root := rand.Text() + rand.Text()
-	protected, err = secure.Seal("web/"+g.Addr(), root)
+	protected, err := secure.Seal("web/"+addr, root)
 	if err != nil {
 		return err
+	}
+	g, err := proxy.NewManagedFromConfig(path, rand.Text()+rand.Text(), cfg)
+	if err != nil {
+		return err
+	}
+	runtimeFile := filepath.Join(dir, instanceFile)
+	defer func() {
+		// restart waits for the marker to disappear. Flush the final usage
+		// snapshot before allowing the next instance to read it.
+		g.Close()
+		// Another instance may already own the port while we drain.
+		if current, err := os.ReadFile(runtimeFile); err == nil && string(current) == protected {
+			_ = os.Remove(runtimeFile)
+		}
+	}()
+	app := admin.New(g, home, root, version, startup.New(dir, string(home)))
+	defer app.Close()
+	reopen, err := listenReopen(addr, protected)
+	if err != nil {
+		return err
+	}
+	if reopen != nil {
+		defer reopen.Close()
+		if old, err := os.ReadFile(runtimeFile); err == nil && len(old) > 0 {
+			cleanupStaleReopen(addr, string(old))
+		}
 	}
 	if err = config.WriteAtomic(runtimeFile, []byte(protected)); err != nil {
 		return err
 	}
-	app := admin.New(g, home, root, version, startup.New(dir, string(home)))
-	defer app.Close()
 	srv := &http.Server{Handler: app, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -89,14 +110,25 @@ func serveWeb(dir string, home integration.Home, out output, background bool) er
 			cancel()
 		}
 	}()
+	open := func() error {
+		return presentWeb(addr, root, true, output{})
+	}
+	if reopen != nil {
+		go serveReopen(reopen, func() error {
+			// Verify our HTTP listener before giving the browser a ticket.
+			if ctx.Err() != nil || !verify("http://"+addr+"/admin", root) || checkHealth(addr) != nil {
+				return errors.New("无法验证当前 Web 网关")
+			}
+			return open()
+		})
+	}
+	unlock()
 	if !background {
-		presentWeb(g.Addr(), root, false, out)
+		presentWeb(addr, root, false, out)
 	}
 	// Only the listener owner runs a tray. AppKit needs the main OS thread.
 	if background && os.Getenv("CODEX_GO_NO_TRAY") != "1" {
-		runTray(ctx, g.Addr(), func() error {
-			return presentWeb(g.Addr(), root, true, output{})
-		}, g.Stop)
+		runTray(ctx, addr, open, g.Stop)
 	}
 	<-ctx.Done()
 	shutdown, stop := context.WithTimeout(context.Background(), 10*time.Second)
@@ -112,14 +144,21 @@ func serveWeb(dir string, home integration.Home, out output, background bool) er
 
 const instanceFile = ".web-instance"
 
-// Never send the process key. Require a fresh proof before issuing a ticket.
-func verifiedWebKey(dir, addr string) (string, error) {
+func readWebKey(dir, addr string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(dir, instanceFile))
 	if err != nil {
 		return "", err
 	}
-	key, err := secure.Open("web/"+addr, string(b))
-	if err != nil || !verify("http://"+addr+"/admin", key) {
+	return secure.Open("web/"+addr, string(b))
+}
+
+// Never send the process key. Require a fresh proof before issuing a ticket.
+func verifiedWebKey(dir, addr string) (string, error) {
+	key, err := readWebKey(dir, addr)
+	if err != nil {
+		return "", err
+	}
+	if !verify("http://"+addr+"/admin", key) {
 		return "", errors.New("无法验证当前 Web 网关，请检查配置目录、端口和运行用户")
 	}
 	return key, nil

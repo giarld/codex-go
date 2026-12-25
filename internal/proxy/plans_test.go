@@ -60,7 +60,7 @@ func TestLinkedAgentProvenance(t *testing.T) {
 		t.Helper()
 		var spool requestSpool
 		defer spool.close()
-		err := (linkedRoute{source: src, route: config.Route{Model: config.Model{ID: "target"}}}).body(strings.NewReader(raw), &spool, false, false)
+		err := (linkedRoute{source: src, route: config.Route{Model: config.Model{ID: "target"}}}).body(strings.NewReader(raw), &spool, nil)
 		if (err == nil) != allowed {
 			t.Fatalf("unexpected agent message decision: allowed=%v err=%v", allowed, err)
 		}
@@ -103,7 +103,12 @@ func TestLinkedToolSearchReplay(t *testing.T) {
 		var spool requestSpool
 		defer spool.close()
 		body := `{"input":[` + items + `],"prompt_cache_key":"same-thread"}`
-		err := (linkedRoute{source: o}).body(strings.NewReader(body), &spool, continuation, continuation)
+		var socket *nativeRequest
+		if continuation {
+			socket = new(nativeRequest)
+			body = body[:len(body)-1] + `,"type":"response.create","model":"alias","previous_response_id":"last"}`
+		}
+		err := (linkedRoute{source: o, route: config.Route{Slug: "alias"}}).body(strings.NewReader(body), &spool, socket)
 		if (err == nil) != allowed {
 			t.Fatalf("allowed=%v, items=%s, err=%v", allowed, items, err)
 		}
@@ -143,7 +148,7 @@ func TestPlanToolsAndHistory(t *testing.T) {
 	} {
 		var history requestSpool
 		defer history.close()
-		err := (linkedRoute{route: config.Route{Model: config.Model{ID: "target"}}}).body(strings.NewReader(req), &history, false, false)
+		err := (linkedRoute{route: config.Route{Model: config.Model{ID: "target"}}}).body(strings.NewReader(req), &history, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

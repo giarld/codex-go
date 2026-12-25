@@ -92,7 +92,8 @@ func (s *snapshot) rewriteRequest(src io.Reader, dst io.Writer, route config.Rou
 	out := bufio.NewWriter(dst)
 	out.WriteByte('{')
 	first := true
-	var tools, reasoning, oldTools, oldReasoning bool
+	var tools, reasoning bool
+	var replay replayState
 	for d.PeekKind() != '}' {
 		name, err := d.ReadToken()
 		if err != nil || name.Kind() != '"' {
@@ -119,7 +120,7 @@ func (s *snapshot) rewriteRequest(src io.Reader, dst io.Writer, route config.Rou
 		out.Write(quoted)
 		out.WriteByte(':')
 		if key == "input" && d.PeekKind() == '[' {
-			if err := source.portableInput(d, out, &oldTools, &oldReasoning, replayOptions{}); err != nil {
+			if err := source.portableInput(d, out, &replay); err != nil {
 				return err
 			}
 			continue
@@ -157,10 +158,10 @@ func (s *snapshot) rewriteRequest(src io.Reader, dst io.Writer, route config.Rou
 	if _, err := d.ReadToken(); err != io.EOF {
 		return errJSON
 	}
-	if oldTools && !tools {
+	if replay.oldTools && !tools {
 		return fmt.Errorf("%w，历史含 additional_tools，当前请求缺少 tools", errState)
 	}
-	if oldReasoning && !reasoning {
+	if replay.oldReasoning && !reasoning {
 		return fmt.Errorf("%w，历史含 configuration_update，当前请求缺少 reasoning", errState)
 	}
 	out.WriteByte('}')
@@ -172,10 +173,16 @@ func (s *snapshot) rewriteRequest(src io.Reader, dst io.Writer, route config.Rou
 const missingContextNotice = `{"type":"message","role":"developer","content":"[codex-go] 部分早期对话因加密压缩记录无法移交而缺失。请依据可见消息和工具结果继续，缺少必要信息时向用户确认，不要推测未提供的上下文。"}`
 
 // Check each item independently. A transcript can contain multiple upstreams.
-type replayOptions struct{ linked, continuation bool }
+type replayState struct {
+	linked, socket         bool
+	oldTools, oldReasoning bool
+	// Only a linked socket can resolve a standalone output against a
+	// previous response. The reference may appear after the entire input.
+	needsPrevious bool
+}
 
-func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, oldTools, oldReasoning *bool, opts replayOptions) error {
-	linked := opts.linked
+func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, replay *replayState) error {
+	linked := replay.linked
 	if t, err := d.ReadToken(); err != nil || t.Kind() != '[' {
 		return errJSON
 	}
@@ -316,13 +323,13 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, oldTo
 			if linked {
 				break
 			}
-			*oldTools = true
+			replay.oldTools = true
 			continue
 		case "configuration_update":
 			if linked {
 				break
 			}
-			*oldReasoning = true
+			replay.oldReasoning = true
 			continue
 		case "tool_search_call", "tool_search_output":
 			if !linked {
@@ -349,9 +356,12 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, oldTo
 				break
 			}
 			expected := calls[item.CallID]
-			incremental := opts.continuation && expected == ""
+			incremental := expected == "" && replay.socket
 			if search.Tools == nil || (!incremental && expected != item.Type) {
 				return reject("tool_search_output 缺少工具列表或对应调用")
+			}
+			if incremental {
+				replay.needsPrevious = true
 			}
 			delete(calls, item.CallID)
 			// The client-generated item ID has no authority upstream.
@@ -379,7 +389,8 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, oldTo
 				}
 				break
 			}
-			if opts.continuation && calls[item.CallID] == "" {
+			if replay.socket && calls[item.CallID] == "" {
+				replay.needsPrevious = true
 				break
 			}
 			if calls[item.CallID] != item.Type {

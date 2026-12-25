@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -58,12 +59,40 @@ func TestPrepareLinkedProfile(t *testing.T) {
 		if len(b.prepared) != 0 {
 			t.Fatal("guessed an account for a missing or ambiguous publication")
 		}
-		n.prepareLinked(&nativeRoutes{lifetime: t.Context(), linked: map[string]bool{slug: true, "chatgpt/alpha/other": true}})
+		routes := &nativeRoutes{lifetime: t.Context(), linked: map[string]bool{slug: true, "chatgpt/alpha/other": true}}
+		n.prepareLinked(routes)
+		n.prepareLinked(routes)
 		synctest.Wait()
 		if len(b.prepared) != 1 || b.prepared[0] != "chatgpt/alpha" {
 			t.Fatal("expected one published profile")
 		}
+		time.Sleep(6 * time.Minute)
+		n.prepareLinked(routes)
+		synctest.Wait()
+		if len(b.prepared) != 2 {
+			t.Fatal("could not prepare the same publication after idle")
+		}
 	})
+}
+
+func TestLinkedContinuationRequiresValidatedCompletion(t *testing.T) {
+	f := setup(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected request") })
+	s := f.g.active.Load()
+	route := mockCatalog(f.g.Config()).Routes["chatgpt/alpha/target"]
+	o := s.routeOrigin(route, codexServer, "synthetic")
+	for _, test := range []struct{ data, want string }{
+		{`{"type":"response.completed","response":{"id":"ok","status":"completed"}}`, "ok"},
+		{`{"type":"response.completed","response":{"id":"incomplete","status":"incomplete"}}`, ""},
+		{`{"type":"response.completed","response":{"id":"partial","error":{"code":"bad"}}}`, ""},
+		{`{"type":"response.completed","response":{"id":"first","id":"second"}}`, ""},
+		{`{"type":"response.failed","response":{"id":"failed"}}`, ""},
+	} {
+		p := linkedStream{previous: "old", pending: []*linkedTurn{{rec: originRecorder{origin: o, linked: true}}}}
+		p.observe([]byte(test.data))
+		if len(p.pending) != 0 || p.previous != test.want {
+			t.Fatalf("continuation %q, want %q", p.previous, test.want)
+		}
+	}
 }
 
 func mockLinkedSocket(t *testing.T, reply http.HandlerFunc, turns *atomic.Int32) roundTrip {
@@ -192,6 +221,10 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	}
 	if q, ok := n.PlanQuota("chatgpt/alpha"); !ok || q.Transport != "WebSocket" || q.Primary == nil || *q.Primary.Used != 34 {
 		t.Fatal("lost linked rate limits")
+	} else if q.Timing == nil || q.Timing.FirstEventMS == nil || q.Timing.FirstTextMS != nil || q.Timing.Reused || q.Timing.BodyBytes == 0 {
+		t.Fatal("incorrect HTTP to WebSocket timing")
+	} else if q.Timing.InputTokens == nil || *q.Timing.InputTokens != 7 || q.Timing.OutputTokens == nil || *q.Timing.OutputTokens != 2 || q.Timing.CachedTokens != nil {
+		t.Fatal("incorrect usage or missing cache report counted as a miss")
 	}
 	mode.Store(426)
 	if b := req(200, payload); !strings.Contains(b, slug) || posts.Load() != 1 {
@@ -199,6 +232,8 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	}
 	if q, ok := n.PlanQuota("chatgpt/alpha"); !ok || q.Transport != "HTTP" || q.Primary == nil || *q.Primary.Used != 33 {
 		t.Fatal("wrong account observation")
+	} else if q.Timing == nil || q.Timing.FirstEventMS == nil || q.Timing.Reused || q.Timing.Incremental || q.Timing.InputTokens != nil {
+		t.Fatal("incorrect HTTP fallback timing")
 	}
 	mode.Store(429)
 	req(429, payload)
@@ -261,12 +296,39 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	}
 	c := dial()
 	defer c.CloseNow()
+	warm, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	if err := c.Write(warm, websocket.MessageText, []byte(strings.Replace(create, `"input"`, `"generate":false,"input"`, 1))); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{"response.created", "response.completed"} {
+		if _, b, err := c.Read(warm); err != nil || !bytes.Contains(b, []byte(typ)) {
+			t.Fatal("missing warmup", typ, err)
+		}
+	}
+	if q, _ := n.PlanQuota("chatgpt/alpha"); q.Transport != "HTTP" {
+		t.Fatal("warmup replaced the last generation")
+	}
 	send(c, create, true)
-	send(c, strings.Replace(create, `"input"`, `"previous_response_id":"ws-1","input"`, 1), true)
+	first, _ := n.PlanQuota("chatgpt/alpha")
+	if first.Timing == nil || first.Timing.Reused || first.Timing.Incremental {
+		t.Fatal("warmup consumed the connection timings")
+	}
+	const output = `{"type":"function_call_output","call_id":"tool","output":"synthetic"}`
+	send(c, `{"input":[`+output+`],"previous_response_id":"ws-1","type":"response.create","model":"`+slug+`"}`, true)
+	next, _ := n.PlanQuota("chatgpt/alpha")
+	if next.Timing == nil || !next.Timing.Reused || !next.Timing.Incremental || next.Timing.AuthMS != 0 || next.Timing.HandshakeMS != 0 || first.Timing.Reused {
+		t.Fatal("incremental create did not separate connection and response timings")
+	}
 	send(c, strings.Replace(create, "alpha", "beta", 1), false)
 	c = dial()
 	defer c.CloseNow()
 	send(c, strings.Replace(create, `"input"`, `"previous_response_id":"ws-1","input"`, 1), false)
+	for _, suffix := range []string{"", `,"previous_response_id":null`, `,"previous_response_id":""`, `,"previous_response_id":"foreign"`, `,"Previous_Response_Id":"ws-1"`} {
+		c := dial()
+		send(c, `{"type":"response.create","model":"`+slug+`","input":[`+output+`]`+suffix+`}`, false)
+		c.CloseNow()
+	}
 	if frames.Load() != 3 {
 		t.Fatal("foreign frame forwarded")
 	}
@@ -285,6 +347,16 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	interrupt.Store(false)
 	c = dial()
 	defer c.CloseNow()
+	// Metadata is discarded during the one-pass scan. Even with no usable
+	// temp directory the small sanitized frame must not need a raw spool.
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, missing)
+	}
+	send(c, `{"client_metadata":{"ignored":"`+strings.Repeat("x", spoolBlock)+`"},`+create[1:], true)
+	if q, _ := n.PlanQuota("chatgpt/alpha"); q.Timing == nil || q.Timing.BodyBytes != first.Timing.BodyBytes {
+		t.Fatal("dropped metadata changed the forwarded request size")
+	}
 	cancel()
 	ctx, done := context.WithTimeout(t.Context(), 2*time.Second)
 	defer done()

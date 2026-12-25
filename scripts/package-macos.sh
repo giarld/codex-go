@@ -29,7 +29,7 @@ plutil -lint "$info"
 clang -O2 -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 \
     -framework AppKit -framework UniformTypeIdentifiers packaging/macos/Uninstall.m \
     -o "$uninstaller/Contents/MacOS/Uninstall"
-codesign --force --sign - "$uninstaller"
+codesign --force --sign "${CODEX_GO_SIGN_IDENTITY:--}" "$uninstaller"
 codesign --verify --deep --strict --all-architectures "$uninstaller"
 
 name="codex-go-$version-macos-universal.dmg"

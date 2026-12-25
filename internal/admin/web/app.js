@@ -131,14 +131,15 @@ function models(rows,shown){
  <div id="empty" class="empty" ${rows.length?'hidden':''}>没有匹配的模型</div></div>`
 }
 function sortModels(){
- const rows=catalogRows()
+ const rows=catalogRows().filter(row=>isVisible(row.slug))
+ const hint=rows.length>1?'拖动模型或使用上下箭头调整顺序。手动排序会保留隐藏模型的位置。':'请在模型目录中开启至少两个模型的显示开关，再调整顺序。'
  editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">调整模型排序</h2>
  <button type="button" data-action="close" class="icon" aria-label="关闭">${icon('close')}</button></div>
- <div class="panelBody"><p class="sub">拖动模型或使用上下箭头调整顺序。隐藏的模型保留位置，再次显示时按此顺序排列。</p>
+ <div class="panelBody"><p class="sub">${hint}</p>
  <ol id="orderList">${rows.map(({slug,name,source})=>`<li draggable="true" data-id="${esc(slug)}">
  <span class="grip">${icon('grip',20)}</span>
  <div class="orderName">${esc(name)}<small class="mono">${esc(slug)}</small></div>
- ${isVisible(slug)?pill(source):pill('已隐藏','warn')}
+ ${pill(source)}
  <button type="button" class="plain" data-step="-1" aria-label="上移 ${esc(slug)}">${icon('up',20)}</button>
  <button type="button" class="plain" data-step="1" aria-label="下移 ${esc(slug)}">${icon('down',20)}</button>
  </li>`).join('')}</ol></div>
@@ -148,7 +149,7 @@ function sortModels(){
  const items=new Map(Array.from(list.children,li=>[li.dataset.id,li]))
  function update(useDefault){
    list.dataset.reset=String(useDefault)
-   const changed=Array.from(list.children).some((li,i)=>li.dataset.id!==state.order[i])
+   const changed=Array.from(list.children).some((li,i)=>li.dataset.id!==rows[i].slug)
    save.disabled=!changed&&!(useDefault&&state.customOrder)
    reset.disabled=useDefault||(!changed&&!state.customOrder)
    for(const li of list.children){
@@ -164,7 +165,7 @@ function sortModels(){
    li.scrollIntoView({block:'nearest'})
  }
  reset.onclick=()=>{
-   for(const slug of state.defaultOrder||[])list.append(items.get(slug))
+   for(const slug of state.defaultOrder||[])if(items.has(slug))list.append(items.get(slug))
    update(true)
    editor.scrollTop=0
  }
@@ -216,7 +217,7 @@ function capabilities(entries){
 }
 function render(){
  const n=state.native,ps=Object.values(state.providers||{})
- const rows=catalogRows(),routes=rows.filter(r=>r.id||r.linked).length
+ const rows=catalogRows()
  const shown=rows.filter(r=>isVisible(r.slug)),third=shown.filter(r=>r.id).length,linked=shown.filter(r=>r.linked).length,official=shown.length-third-linked
  const headline={home:'网关概览',accounts:'订阅账号',server:'供应商管理',cube:'模型目录',link:'原生接入'}[view]
  $('nav').innerHTML=Object.entries(pages).map(([k,v])=>`<button class="tab" data-action="nav" data-id="${k}" ${view===k?'aria-current="page"':''}>${icon(k)}${v}</button>`).join('')
@@ -230,9 +231,10 @@ function render(){
  if(view==='chart'){usagePage.open();return}
  let html=`<div class="line title"><div><h1>${headline}</h1><div class="sub">${{home:'本机服务  ·  数据更新于 '+updated,accounts:'关联账号登录一次即可使用模型和查询额度。模型推理优先使用 WebSocket。',server:'仅在你点击测试或获取模型时访问供应商。',cube:'开关自动保存。隐藏模型后，仍可通过模型 ID 调用。',link:'保留内置 openai 供应商，在原生客户端加载合并后的目录。'}[view]}</div></div><div class="chips">${button('refresh','刷新','refresh')}${view==='server'?button('add','添加供应商','plus','primary'):view==='cube'?button('nav','前往原生接入','arrow',n.pending?'primary':'','link'):''}</div></div>`
  if(view==='accounts')html+=accountPage.render()
- const callToAction=!routes?'配置供应商':n.active?'管理接入':'预览原生接入'
  if(view==='home'){
- html+=`<section class="hero">${diagram()}<div class="kicker">原生模型列表　/　${n.active?'已接入':'尚未接入'}</div><h2>${n.active?'统一目录已配置':!routes?'添加订阅账号或供应商':'把模型加入原生选择器'}</h2><p class="sub">${n.active?'已接入的模型请求都经过本机网关。请保持服务运行。':!routes?'关联 ChatGPT 订阅，或配置第三方 API，然后预览原生配置变更。':'启用前请检查配置变更。启用后官方推理请求也会经过本机。'}</p>${button('nav',callToAction,'arrow','primary',routes?'link':'server')}${!routes?button('nav','关联订阅账号','accounts','','accounts'):''}</section>`
+ const hasExtraModels=rows.some(r=>r.id||r.linked)
+ html+=`<section class="hero">${diagram()}<div class="kicker">原生模型列表　/　${n.active?'已接入':'尚未接入'}</div><h2>${n.active?'统一目录已配置':hasExtraModels?'把模型加入原生选择器':'只用官方模型也能接入'}</h2><p class="sub">${n.active?'已接入的模型请求都经过本机网关。请保持服务运行。':'启用前请检查配置变更。启用后官方推理请求也会经过本机。'}</p>
+ <div class="heroActions">${button('nav',n.active?'管理接入':'预览原生接入','arrow','primary','link')}${!hasExtraModels?button('nav','关联订阅账号','accounts','','accounts'):''}</div></section>`
  const requests=(name,s)=>[name+'请求 · 72h',num(s.requests),'activity',num(s.inflight)+' 处理中 · '+num(s.errors)+' 错误']
  const metrics=[['目录可见模型',shown.length,'cube',official+' 原生 · '+linked+' 关联 · '+third+' 第三方'],['已启用供应商',ps.filter(p=>p.Enabled).length,'server','共 '+ps.length+' 个第三方供应商'],requests('原生订阅',state.subscription),requests('第三方',state.third_party)]
  html+=`<section class="stats">${metrics.map(([k,v,i,note])=>`<div class="stat"><div class="line">${k}${icon(i,18)}</div><b>${v}</b><small>${note}</small></div>`).join('')}</section>`
@@ -244,7 +246,10 @@ function render(){
  if(view==='home'||view==='server'){
  html+=`<section class="panel"><div class="line panelHead"><h2>第三方供应商</h2>${view==='home'?button('add','添加供应商','plus','plain link'):button('reload','重新载入配置','refresh','plain link')}</div>${ps.length?'<div class="supplierNote sub">请求数、Token 和缓存命中率按近 72 小时统计。</div>':''}${suppliers()}</section>`
  }
- if(view==='cube')html+=models(rows,shown.length)
+ if(view==='cube'){
+   const hidden=rows.filter(r=>!isVisible(r.slug))
+   html+=models(shown.concat(hidden),shown.length)
+ }
  if(view==='link'){
  html+=`<section class="panel"><div class="line panelHead"><h2>Codex CLI 与桌面客户端</h2>${pill(n.active?'已接入':'未接入',n.active?'dot ok':'')}</div><div class="box"><div class="notice warn">实验性接入。官方推理也会经过本机，只向官方端点转发原生认证。切换账号或供应商可能传输完整对话和代码，并使用所选账号的订阅或积分。网关离线时，请运行 codex-go start。${restoreHint}</div>
  <p class="spacer">统一目录将显示 ${official} 个原生模型、${linked} 个关联订阅模型和 ${third} 个第三方模型。隐藏的模型仍可按 ID 调用。</p>
@@ -252,7 +257,7 @@ function render(){
  <p class="sub spacer">配置文件　${esc(n.config)}</p><pre>${esc(n.preview)}</pre>
  <p class="sub">首次接入会备份原配置。保存后完全退出再打开原生客户端。子代理、Computer Use 和高阶模式的在线可用性仍需按账号验证。</p>
  ${state.issue?`<div class="notice warn spacer">${esc(state.issue)}</div>`:''}
- <div class="chips spacer">${!state.issue&&(routes||n.active)?button('integrate',n.active?'更新统一目录':'备份并接入','link','primary'):!routes?button('nav','配置供应商','server','primary','server'):''}${n.active?button('restore','恢复官方直连','','danger'):''}</div></div></section>
+ <div class="chips spacer">${!state.issue?button('integrate',n.active?'更新统一目录':'备份并接入','link','primary'):''}${n.active?button('restore','恢复官方直连','','danger'):''}</div></div></section>
  ${capabilities(n.official)}`
  }
  $('#page').innerHTML=html
@@ -412,18 +417,30 @@ async function act(action,id='',el=null){
  case 'saveOrder':case 'visibility':{
  if(action==='saveOrder'){
    const list=$('#orderList')
-   const order=list.dataset.reset==='true'?[]:Array.from(list.children,li=>li.dataset.id)
+   // The API validates the full catalog. Only replace visible positions.
+   const visible=Array.from(list.children,li=>li.dataset.id)
+   let i=0
+   const order=list.dataset.reset==='true'?[]:state.order.map(slug=>isVisible(slug)?visible[i++]:slug)
    data=await api('order',{Order:order,Revision:state.revision})
    editor.close()
  }else{
    data=await api('visibility',{ID:id,Visible:!isVisible(id),Revision:state.revision})
  }
  const filter=$('#filter').value
+ // Regrouping moves the toggled model. Stay in the same filtered row so
+ // keyboard navigation continues with neighboring models, not the footer.
+ const switches=()=>$$('.catalog tr:not([hidden]) .modelSwitch')
+ const position=action==='visibility'?switches().indexOf(el):-1
  load(data)
  $('#filter').value=filter
  $('#filter').dispatchEvent(new Event('input'))
- const focus=action==='saveOrder'?$('[data-action=sort]'):$$('.modelSwitch').find(b=>b.dataset.id===id)
- focus?.focus({preventScroll:true})
+ if(action==='saveOrder')$('[data-action=sort]')?.focus({preventScroll:true})
+ else{
+   const matches=switches()
+   const focus=matches[Math.min(position,matches.length-1)]||$('#filter')
+   focus.focus({preventScroll:true})
+   focus.scrollIntoView({block:'nearest',inline:'nearest'})
+ }
  toast(data.native.pending?'已保存，请更新统一目录并重启 Codex':'目录设置已保存')
  return
  }
