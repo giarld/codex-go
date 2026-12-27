@@ -88,6 +88,12 @@ func RenderWithPresets(c *config.Config, presets map[string]Preset) ([]byte, err
 		row["context_window"] = m.Window
 		row["max_context_window"] = m.Window
 		if linked {
+			// Advertise the option only. The client chooses the tier for each turn.
+			if m.Fast {
+				row["service_tiers"] = []map[string]string{{
+					"id": "priority", "name": "Fast", "description": "Faster responses with higher usage.",
+				}}
+			}
 			if m.MaxWindow > m.Window {
 				row["max_context_window"] = m.MaxWindow
 			}

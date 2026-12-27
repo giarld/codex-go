@@ -173,6 +173,12 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	var mode, attempts, posts, frames atomic.Int32
 	var interrupt atomic.Bool
 	ws := mockLinkedSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		if frames.Load() == 1 {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil || !bytes.Contains(raw, []byte(`"service_tier":"priority"`)) {
+				t.Error("HTTP to WebSocket lost Fast")
+			}
+		}
 		if interrupt.Load() {
 			w.WriteHeader(http.StatusPartialContent)
 			io.WriteString(w, `{"type":"response.created","response":{"id":"in-progress"}}`)
@@ -198,6 +204,9 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 		}
 		posts.Add(1)
 		raw, _ := io.ReadAll(r.Body)
+		if !bytes.Contains(raw, []byte(`"service_tier":"priority"`)) {
+			t.Error("HTTP fallback lost Fast")
+		}
 		if bytes.Contains(raw, []byte("private")) || bytes.Contains(raw, []byte("chatgpt/")) || !bytes.Contains(raw, []byte(`"model":"target"`)) || bytes.Contains(raw, []byte("response.create")) {
 			t.Error("bad HTTP payload")
 		}
@@ -214,7 +223,7 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 		r.Header.Set("X-Api-Key", "private")
 		return f.do(t, r, code)
 	}
-	const payload = `{"model":"chatgpt/alpha/target","input":[{"role":"user","content":"test"}],"client_metadata":{"private":true}}`
+	const payload = `{"model":"chatgpt/alpha/target","service_tier":"priority","input":[{"role":"user","content":"test"}],"client_metadata":{"private":true}}`
 	mode.Store(101)
 	if b := req(200, payload); !strings.Contains(b, slug) || strings.Contains(b, "codex.rate_limits") || frames.Load() != 1 || posts.Load() != 0 {
 		t.Fatal("failed to prefer socket")

@@ -309,6 +309,90 @@ func TestLinkedSummaryRefresh(t *testing.T) {
 	}
 }
 
+func TestLinkedFast(t *testing.T) {
+	const id = "chatgpt/abc123"
+	s, c := mockService(t)
+	c.modelList = `{"data":[{"model":"test","serviceTiers":[{"id":"ultrafast"},{"id":"priority","name":"Fast","description":"synthetic"}],"defaultServiceTier":"priority"}]}`
+	if _, err := s.Start(id); err != nil {
+		t.Fatal(err)
+	}
+	<-s.pending.done
+	if err := s.Refresh(t.Context(), id, s.State(id).Challenge); err != nil {
+		t.Fatal(err)
+	}
+	a := s.accounts.(*fakeAccounts)
+	// Even a third-party route built from the same model must not inherit Fast.
+	base := &config.Config{Routes: map[string]config.Route{
+		"p/test": {Slug: "p/test", ProviderID: "p", Model: a.model},
+	}}
+	cfg := subscription.Catalog(base, []subscription.View{
+		{ID: id, Models: []config.Model{a.model}},
+		{ID: "chatgpt/other", Models: []config.Model{{ID: "test"}}},
+	})
+	b, err := catalog.Render(cfg)
+	var doc struct {
+		Models []struct {
+			Slug  string
+			Tiers []struct{ ID, Name, Description string } `json:"service_tiers"`
+		}
+	}
+	if err != nil || json.Unmarshal(b, &doc) != nil || len(doc.Models) != 3 || strings.Contains(string(b), "default_service_tier") {
+		t.Fatalf("unexpected catalog: %s (%v)", b, err)
+	}
+	for _, row := range doc.Models {
+		if row.Slug == id+"/test" {
+			if len(row.Tiers) != 1 || row.Tiers[0].ID != "priority" || row.Tiers[0].Name != "Fast" || row.Tiers[0].Description == "" {
+				t.Errorf("missing Fast tier: %+v", row)
+			}
+		} else if row.Tiers != nil {
+			t.Errorf("leaked linked tiers: %+v", row)
+		}
+	}
+}
+
+func TestLinkedFastRefresh(t *testing.T) {
+	const id = "chatgpt/abc123"
+	s, c := mockService(t)
+	a := s.accounts.(*fakeAccounts)
+	a.identity = &subscription.QuotaIdentity{Email: c.email, Workspace: c.workspace, AccountID: c.accountID}
+	home, err := s.home(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cached = `{"slug":"test","visibility":"list","context_window":272000,"service_tiers":[{"id":"priority"}]}`
+	for _, tc := range []struct {
+		name, listed, cache string
+		fast                bool
+		window              int64
+	}{
+		{"same profile", "", cached, true, 272000},
+		{"withdrawn", `,"serviceTiers":[]`, cached, false, 272000},
+		{"null", `,"serviceTiers":null`, cached, false, 272000},
+		{"malformed list", `,"serviceTiers":["priority"]`, cached, false, 272000},
+		{"malformed cache", "", strings.Replace(cached, `"priority"`, "1", 1), false, 272000},
+		{"different tier", `,"serviceTiers":[{"id":"ultrafast"}]`, cached, false, 272000},
+		{"listed only", `,"serviceTiers":[{"id":"priority"}]`, "", true, 0},
+		{"no declaration", "", "", false, 0},
+		{"legacy only", `,"additionalSpeedTiers":["fast"]`, "", false, 0},
+		{"wrong id", `,"serviceTiers":[{"id":"fast"}]`, "", false, 0},
+		{"ambiguous", "", cached + "," + cached, false, 0},
+		{"hidden", "", strings.Replace(cached, "list", "hide", 1), false, 0},
+		{"other model", "", strings.Replace(cached, "test", "other", 1), false, 0},
+	} {
+		c.modelList = `{"data":[{"model":"test"` + tc.listed + `}]}`
+		cache := `{"models":[` + tc.cache + `]}`
+		if err := os.WriteFile(filepath.Join(home, "models_cache.json"), []byte(cache), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RefreshModels(t.Context(), id); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := a.model; got.Fast != tc.fast || got.Window != tc.window {
+			t.Errorf("%s: Fast=%v window=%d, want %v and %d", tc.name, got.Fast, got.Window, tc.fast, tc.window)
+		}
+	}
+}
+
 func TestLinkedContextWindow(t *testing.T) {
 	const id = "chatgpt/abc123"
 	s, _ := mockService(t)

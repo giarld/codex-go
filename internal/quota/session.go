@@ -2,6 +2,7 @@ package quota
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -41,15 +42,16 @@ var errEmptyModels = errors.New("当前工作区没有可用的 Codex 模型，�
 // model/list determines eligibility. Only the same profile's model cache
 // may supply missing capabilities, never the primary account's catalog.
 type cachedModel struct {
-	Slug                   string `json:"slug"`
-	Visibility             string `json:"visibility"`
-	SearchTool             bool   `json:"supports_search_tool"`
-	Summary                bool   `json:"supports_reasoning_summary_parameter"`
-	Window                 int64  `json:"context_window"`
-	MaxWindow              int64  `json:"max_context_window"`
-	EffectiveWindowPercent int64  `json:"effective_context_window_percent"`
-	ExperimentalContext    bool   `json:"supports_experimental_context"`
-	AutoCompactTokenLimit  int64  `json:"auto_compact_token_limit"`
+	Slug                   string         `json:"slug"`
+	Visibility             string         `json:"visibility"`
+	SearchTool             bool           `json:"supports_search_tool"`
+	Summary                bool           `json:"supports_reasoning_summary_parameter"`
+	ServiceTiers           jsontext.Value `json:"service_tiers"`
+	Window                 int64          `json:"context_window"`
+	MaxWindow              int64          `json:"max_context_window"`
+	EffectiveWindowPercent int64          `json:"effective_context_window_percent"`
+	ExperimentalContext    bool           `json:"supports_experimental_context"`
+	AutoCompactTokenLimit  int64          `json:"auto_compact_token_limit"`
 }
 
 func cachedModels(home string) map[string]cachedModel {
@@ -80,6 +82,17 @@ func cachedModels(home string) map[string]cachedModel {
 type listedCapabilities struct {
 	SupportsSearchTool                *bool
 	SupportsReasoningSummaryParameter *bool
+	ServiceTiers                      jsontext.Value
+}
+
+// Decode this optional field separately so an unfamiliar tier format can't
+// invalidate a whole model list or the profile's context window settings.
+func supportsFast(raw jsontext.Value) bool {
+	type tier struct {
+		ID string `json:"id"`
+	}
+	var tiers []tier
+	return len(raw) != 0 && json.Unmarshal(raw, &tiers) == nil && slices.Contains(tiers, tier{ID: "priority"})
 }
 
 func (meta cachedModel) apply(m *config.Model, listed listedCapabilities) {
@@ -91,6 +104,13 @@ func (meta cachedModel) apply(m *config.Model, listed listedCapabilities) {
 	if listed.SupportsReasoningSummaryParameter != nil {
 		m.Summary = *listed.SupportsReasoningSummaryParameter
 	}
+
+	// An explicit empty list withdraws Fast even if the cache still advertises it.
+	tiers := listed.ServiceTiers
+	if tiers == nil {
+		tiers = meta.ServiceTiers
+	}
+	m.Fast = supportsFast(tiers)
 
 	m.Window = max(0, meta.Window)
 	m.MaxWindow = max(0, meta.MaxWindow)

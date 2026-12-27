@@ -174,7 +174,7 @@ func TestSingleCodexLoginDraft(t *testing.T) {
 		t.Fatal("persisted pending login")
 	}
 	identity := &QuotaIdentity{Email: "a@example.test", Workspace: "Team", AccountID: "test-workspace", Plan: "promax"}
-	models := []config.Model{{ID: "target", DisplayName: "Test", Enabled: true,
+	models := []config.Model{{ID: "target", DisplayName: "Test", Enabled: true, Fast: true,
 		Window: 272000, MaxWindow: 872000, EffectiveWindowPercent: 95, ExperimentalContext: true}}
 	if err = m.SaveCodex(id, identity, models); err != nil {
 		t.Fatal(err)
@@ -196,6 +196,8 @@ func TestSingleCodexLoginDraft(t *testing.T) {
 		t.Fatal("lost published identity")
 	} else if r.Model.Window != 272000 || r.Model.MaxWindow != 872000 || r.Model.EffectiveWindowPercent != 95 || !r.Model.ExperimentalContext {
 		t.Fatal("lost linked context metadata after reload")
+	} else if !r.Model.Fast {
+		t.Fatal("lost Fast support after reload")
 	}
 	other, err := m.Draft("Other")
 	if err != nil || m.SaveCodex(other, identity, models) == nil {

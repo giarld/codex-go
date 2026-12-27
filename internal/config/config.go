@@ -59,6 +59,7 @@ type Model struct {
 
 	// Only the linked account's Codex profile supplies these capabilities.
 	SearchTool             bool  `toml:"-" json:",omitempty"`
+	Fast                   bool  `toml:"-" json:",omitempty"`
 	MaxWindow              int64 `toml:"-" json:",omitempty"`
 	EffectiveWindowPercent int64 `toml:"-" json:",omitempty"`
 	ExperimentalContext    bool  `toml:"-" json:",omitempty"`

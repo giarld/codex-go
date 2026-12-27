@@ -110,7 +110,8 @@ function catalogRows(){
    }
  }
  for(const a of state.accounts||[]){
-   for(const m of a.Models||[])rows.push({name:m.DisplayName,slug:a.ID+'/'+m.ID,source:a.Name,modes:(m.Efforts||[]).join(' · '),linked:true})
+   for(const m of a.Models||[])rows.push({name:m.DisplayName,slug:a.ID+'/'+m.ID,source:a.Name,
+     modes:[...(m.Efforts||[]),...(m.Fast?['Fast']:[])].join(' · '),linked:true})
  }
  const byID=new Map(rows.map(row=>[row.slug,row]))
  return (state.order||[]).map(slug=>byID.get(slug))

@@ -27,7 +27,7 @@ import (
 	"codex-go/internal/subscription"
 )
 
-const version = "0.6.7"
+const version = "0.6.8"
 const usage = `codex-go [--json] <命令>
   init             创建独立示例配置，不覆盖现有文件
   doctor           离线检查配置和密钥

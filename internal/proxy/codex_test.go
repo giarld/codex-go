@@ -33,7 +33,7 @@ func TestCodexClient(t *testing.T) {
 	t.Run("custom", func(t *testing.T) { testClient(t, "custom") })
 	t.Run("native", func(t *testing.T) { testClient(t, "native") })
 	t.Run("linked", func(t *testing.T) { t.Setenv("CODEX_GO_TEST_CATALOG", ""); testClient(t, "linked") })
-	for _, scenario := range []string{"linked-subagent", "linked-subagent-v2", "linked-subagent-search", "linked-subagent-search-v2", "linked-websocket"} {
+	for _, scenario := range []string{"linked-subagent", "linked-subagent-v2", "linked-subagent-search", "linked-subagent-search-v2", "linked-websocket", "linked-fast"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Setenv("CODEX_GO_TEST_CATALOG", "")
 			testClient(t, scenario)
@@ -64,7 +64,8 @@ func testClient(t *testing.T, scenario string) {
 	search := strings.HasPrefix(scenario, "linked-subagent-search")
 	mixed, spawn, images := scenario != "custom", scenario == "subagent" || linkedSpawn, scenario == "images"
 	checkEffort := scenario == "effort"
-	linkedWS := scenario == "linked-websocket"
+	linkedFast := scenario == "linked-fast"
+	linkedWS := scenario == "linked-websocket" || linkedFast
 	linked := scenario == "linked" || linkedSpawn || linkedWS
 	const linkedModel = "chatgpt/alpha/target"
 	checkContext := scenario == "context"
@@ -97,6 +98,9 @@ func testClient(t *testing.T, scenario string) {
 	}
 	if linkedWS {
 		models = []string{linkedModel, linkedModel}
+		if linkedFast {
+			models = append(models, linkedModel, linkedModel)
+		}
 	}
 	if spawn || images {
 		models = models[:1]
@@ -144,11 +148,12 @@ func testClient(t *testing.T, scenario string) {
 			Tools      []struct{ Name string }
 		}
 		var req struct {
-			Model     string
-			Stream    bool
-			Reasoning struct{ Effort string }
-			Tools     []tool
-			Input     []struct {
+			Model       string
+			Stream      bool
+			ServiceTier json.RawMessage `json:"service_tier"`
+			Reasoning   struct{ Effort string }
+			Tools       []tool
+			Input       []struct {
 				Type  string
 				Tools []tool
 			}
@@ -193,6 +198,15 @@ func testClient(t *testing.T, scenario string) {
 		}
 		if json.Unmarshal(body, &req) != nil || req.Model != want || !req.Stream {
 			t.Error("bad model/transport")
+		}
+		if linkedFast {
+			wantTier := ""
+			if n == 2 || n == 3 {
+				wantTier = `"priority"`
+			}
+			if string(req.ServiceTier) != wantTier {
+				t.Errorf("linked turn %d: got service_tier %s, want %s", n, req.ServiceTier, wantTier)
+			}
 		}
 		p := "a"
 		if linked && (spawn || linkedWS) {
@@ -450,6 +464,7 @@ stream_max_retries = 0
 			catalogConfig = mockCatalog(catalogConfig)
 			route := catalogConfig.Routes[linkedModel]
 			route.Model.SearchTool = search
+			route.Model.Fast = linkedFast
 			route.Model.Window = 500000
 			if linkedWS {
 				route.Model.Window = 272000
@@ -656,7 +671,15 @@ stream_max_retries = 0
 	}
 	for i, p := range models {
 		turn := obj{"threadId": created.Thread.ID, "model": p, "input": []obj{{"type": "text", "text": fmt.Sprintf("synthetic-prompt-%d", i+1)}}}
-		if checkEffort {
+		if linkedFast {
+			// Start at standard speed, opt in, inherit, then switch back.
+			switch i {
+			case 1:
+				turn["serviceTier"] = "priority"
+			case 3:
+				turn["serviceTier"] = "default"
+			}
+		} else if checkEffort {
 			turn["effort"] = efforts[i]
 		} else if mixed && !images && os.Getenv("CODEX_GO_TEST_CATALOG") != "" {
 			turn["effort"] = []string{"ultra", "medium", "persistent"}[i]

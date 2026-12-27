@@ -177,7 +177,7 @@ async function main(){
  await shot('light')
  // Offline login with the same Codex identity for models and usage.
  await page.context().route('https://auth.openai.com/**',route=>route.fulfill({body:'offline OAuth test'}))
- const account={ID:'chatgpt/localsample',Name:'个人订阅',Hint:'x***@example.test',Models:[{ID:'native-test',DisplayName:'模拟原生'}]}
+ const account={ID:'chatgpt/localsample',Name:'个人订阅',Hint:'x***@example.test',Models:[{ID:'native-test',DisplayName:'模拟原生',Efforts:['medium'],Fast:true}]}
  const accountState={...startupState,accounts:[account],order:[...startupState.order,account.ID+'/native-test']}
  const draftAccount={...account,Models:null,Hint:'',Draft:true}
  const draftState={...startupState,accounts:[draftAccount],planQuotas:{[account.ID]:{Codex:{Stage:'waiting'}}}}
@@ -485,9 +485,10 @@ async function main(){
  await click('取消')
  await click('模型目录')
  await page.getByText('chatgpt/localsample/native-test',{exact:true}).waitFor()
+ await page.setViewportSize({width:1450,height:1024})
+ await page.locator('.catalog tr').filter({hasText:'chatgpt/localsample/native-test'}).getByText('medium · Fast',{exact:true}).waitFor()
  await click('原生接入')
  await page.getByText('备份并接入',{exact:true}).waitFor()
- await page.setViewportSize({width:1450,height:1024})
  const issue='模拟授权失效，请重新授权'
  await page.route('**/admin/api/account/models',route=>route.fulfill({status:409,json:{error:issue}}),{times:1})
  await page.route('**/admin/api/state',route=>route.fulfill({json:{...startupState,accounts:[{...account,Codex:true,Models:null,Issue:issue}]}}),{times:1})
