@@ -2,6 +2,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +33,7 @@ type Startup interface {
 }
 
 type Server struct {
+	Language    *Language
 	startup     Startup
 	g           *proxy.Gateway
 	native      *proxy.Native
@@ -48,8 +51,9 @@ type Server struct {
 
 func New(g *proxy.Gateway, home integration.Home, root, version string, startup Startup) *Server {
 	s := &Server{
-		startup: startup,
-		g:       g, native: proxy.NewNative(g), home: home, version: version, started: time.Now(),
+		Language: newLanguage(filepath.Dir(g.ConfigPath())),
+		startup:  startup,
+		g:        g, native: proxy.NewNative(g), home: home, version: version, started: time.Now(),
 		auth: sessions{root: root, used: map[string]time.Time{}, live: map[string]time.Time{}},
 	}
 	s.accounts = subscription.Open(g.ConfigPath(), g.Config().Server)
@@ -73,6 +77,7 @@ func reject(w http.ResponseWriter, code int, msg string) {
 }
 
 type command struct {
+	Language        string
 	Ticket          string
 	Name            string
 	Hours           int
@@ -114,7 +119,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/admin/app.css", "/admin/usage.css":
 			file = strings.TrimPrefix(path, "/admin/")
 			kind = "text/css"
-		case "/admin/app.js", "/admin/usage.js", "/admin/accounts.js":
+		case "/admin/app.js", "/admin/usage.js", "/admin/accounts.js", "/admin/i18n.js", "/admin/errors.js":
 			file = strings.TrimPrefix(path, "/admin/")
 			kind = "text/javascript"
 		case "/admin/proof":
@@ -133,6 +138,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.NotFound(w, r)
 			return
+		}
+		// Localize the first paint and expired-ticket page before login.
+		if file == "index.html" && s.Language.Current() == "en" {
+			b = bytes.Replace(b, []byte(`lang="zh-CN"`), []byte(`lang="en"`), 1)
 		}
 		w.Header().Set("Content-Type", kind+"; charset=utf-8")
 		_, _ = w.Write(b)
@@ -165,6 +174,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]string{"session": session})
 		return
 	}
+	if action == "language" {
+		if err := s.Language.set(input.Language); err != nil {
+			reject(w, 400, err.Error())
+			return
+		}
+		reply(w, 200, map[string]string{"language": input.Language})
+		return
+	}
 	if action == "update" {
 		reply(w, 200, s.updates.check(r.Context(), s.version))
 		return
@@ -185,7 +202,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		views, _ := s.accounts.Views()
 		for _, a := range views {
-			names[a.ID] = "订阅 · " + a.Name
+			names[a.ID] = a.Name
 		}
 		reply(w, 200, struct {
 			proxy.UsageReport

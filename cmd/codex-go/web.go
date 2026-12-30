@@ -128,7 +128,7 @@ func serveWeb(dir string, home integration.Home, out output, background bool) er
 	}
 	// Only the listener owner runs a tray. AppKit needs the main OS thread.
 	if background && os.Getenv("CODEX_GO_NO_TRAY") != "1" {
-		runTray(ctx, addr, open, g.Stop)
+		runTray(ctx, addr, app.Language, open, g.Stop)
 	}
 	<-ctx.Done()
 	shutdown, stop := context.WithTimeout(context.Background(), 10*time.Second)

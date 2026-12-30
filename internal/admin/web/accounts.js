@@ -1,17 +1,21 @@
 'use strict'
 
 const accountPage=(()=>{
- const usageLink=' <a class="planLink" href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">管理 ChatGPT 用量 ↗</a>'
+ const usageLink=()=>` <a class="planLink" href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">${t('manageUsage')}</a>`
  let waiting=false
  const quotaStates={
-   available:['请求成功','该模型在上次请求时可用。','dot ok'],
-   limited:['已达使用上限','可能是应用、工作区或订阅的限制。请到官方用量页核对。','warn'],
-   unavailable:['暂时无法查询','官方服务暂时无法核实额度，请稍后重试。','warn'],
-   throttled:['请求受限','官方限制了本次请求，暂时无法判断剩余额度。','warn'],
-   ineligible:['不符合使用条件','请检查账号订阅和工作区策略。','warn'],
-   forbidden:['访问受限','请核对模型权限、账号和工作区设置。','warn'],
-   auth:['授权失效','请在额度详情中退出该账号，再登录 Codex。','warn'],
-   unknown:['结果未知','未收到完整的推理结果，请稍后再试。','warn']
+   available:['available','availableHint','dot ok'],
+   limited:['limited','limitedHint','warn'],
+   unavailable:['unavailable','unavailableHint','warn'],
+   throttled:['throttled','throttledHint','warn'],
+   ineligible:['ineligible','ineligibleHint','warn'],
+   forbidden:['forbidden','forbiddenHint','warn'],
+   auth:['expired','expiredHint','warn'],
+   unknown:['unknown','unknownHint','warn']
+ }
+ function quotaState(status){
+   const [label,hint,style]=Object.hasOwn(quotaStates,status)?quotaStates[status]:quotaStates.unknown
+   return [t(label),t(hint),style]
  }
  const planLabels=new Map([
    ['plus','Plus'],['prolite','Pro Lite'],['pro','Pro'],['promax','Pro Max'],
@@ -20,8 +24,8 @@ const accountPage=(()=>{
  function planBadge(c){
    if(c?.Stage!=='bound'&&c?.Stage!=='confirm')return ''
    const label=planLabels.get(c.Plan)
-   if(!label)return `<span class="planTier" title="刷新额度或模型可更新订阅等级">${c.Stage==='bound'&&!c.Limits?'等级待更新':'等级未知'}</span>`
-   return `<span class="planTier" data-plan="${c.Plan}" title="订阅等级 · ${label}">${label}</span>`
+   if(!label)return `<span class="planTier" title="${t('planHint')}">${c.Stage==='bound'&&!c.Limits?t('pendingPlan'):t('unknownPlan')}</span>`
+   return `<span class="planTier" data-plan="${c.Plan}" title="${t('plan')} · ${label}">${label}</span>`
  }
  function planHeading(a,c){
    return `<div class="planHeading"><h3>${esc(a.Name)}</h3><span class="planTierSlot">${planBadge(c)}</span></div>`
@@ -29,17 +33,17 @@ const accountPage=(()=>{
  function quotaWindow(w,label,compact=false){
    if(!w||!Number.isFinite(w.used_percent)||w.used_percent<0||w.used_percent>100)return ''
    const minutes=w.window_minutes
-   const period=!minutes?label:minutes%1440===0?num(minutes/1440)+' 天':minutes%60===0?num(minutes/60)+' 小时':num(minutes)+' 分钟'
+   const period=!minutes?label:minutes%1440===0?t('days',num(minutes/1440)):minutes%60===0?t('hours',num(minutes/60)):t('minutes',num(minutes))
    const left=100-w.used_percent
    const reset=w.reset_at?new Date(w.reset_at*1000):null
    const past=reset&&reset<=new Date()
-   const bar=`<progress value="${left}" max="100" aria-label="${period}剩余额度"></progress>`
+   const bar=`<progress value="${left}" max="100" aria-label="${t('periodRemaining',period)}"></progress>`
    if(compact)return `<span class="quotaMark${left<=10&&!past?' low':''}">
-     <span class="line"><span>${period}剩余</span><strong>${past?'待更新':num(left)+'%'}</strong></span>
+     <span class="line"><span>${t('periodLeft',period)}</span><strong>${past?t('outdated'):num(left)+'%'}</strong></span>
      ${past?'<span class="quotaMissing"></span>':bar}</span>`
-   return `<div class="quotaWindow"><div class="line"><strong>${period}额度</strong><span>${past?'已过重置时间':'剩余 '+num(left)+'%'}</span></div>
+   return `<div class="quotaWindow"><div class="line"><strong>${t('periodLimit',period)}</strong><span>${past?t('resetPassed'):t('remaining',num(left))}</span></div>
     ${past?'':bar}
-    <small>${reset?(past?'上次重置时间 ':'重置时间 ')+esc(reset.toLocaleString('zh-CN')):'未提供重置时间'}${w.observed_at?' · 记录于 '+esc(shortTime(w.observed_at)):''}</small></div>`
+    <small>${reset?(past?t('lastReset'):t('resetTime'))+' '+esc(reset.toLocaleString(locale())):t('noReset')}${w.observed_at?' · '+t('recorded')+' '+esc(shortTime(w.observed_at)):''}</small></div>`
  }
  function latest(q){
    const direct=q?.Codex?.Limits
@@ -56,23 +60,23 @@ const accountPage=(()=>{
    }
    return Object.keys(updates).length?{...direct,...updates,At:q.At}:direct
  }
- const shortTime=at=>at?new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):''
+ const shortTime=at=>at?new Date(at).toLocaleString(locale(),{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):''
  function quotaBar(q){
    const v=latest(q), c=q?.Codex
    const meters=!v?.Primary&&!v?.Secondary&&v?.Additional?.length
    const primary=meters?v.Additional[0]:v
-   const bars=quotaWindow(primary?.Primary,'主要',true)+quotaWindow(primary?.Secondary,'次要',true)
-   const request=q?.Status?(quotaStates[q.Status]||quotaStates.unknown)[0]:'暂无请求记录'
+   const bars=quotaWindow(primary?.Primary,t('primary'),true)+quotaWindow(primary?.Secondary,t('secondary'),true)
+   const request=q?.Status?quotaState(q.Status)[0]:t('noRequests')
    const queried=c?.Limits&&v===c.Limits
-   const status=queried?(c.Error?'上次查询':'Codex 额度'):request
+   const status=queried?(c.Error?t('lastCheck'):t('codexQuota')):request
    const at=queried?c.Limits.At:q?.Status?q.At:null
-   const text=({waiting:'等待登录',confirm:'待确认',failed:'登录失败',bound:c?.Limits?'暂无比例':'点击刷新'})[c?.Stage]||'登录 Codex'
+   const text=({waiting:t('waiting'),confirm:t('pending'),failed:t('loginFailed'),bound:c?.Limits?t('noPercent'):t('clickRefresh')})[c?.Stage]||t('signIn')
    // Headers and frames from the current request normally precede completion.
    const since=Date.parse(queried?v.At:q?.StartedAt||v?.At)
    const prior=[primary?.Primary?.observed_at,primary?.Secondary?.observed_at,v?.BalanceAt].some(t=>t&&Date.parse(t)<since)
-   return `${meters?'<small>分项额度</small>':''}${bars||`<span class="quotaMark"><span class="line"><span>剩余额度</span><strong>${text}</strong></span><span class="quotaMissing"></span></span>`}
-      ${v?.Balance!=null?`<span class="line">积分余额<strong>${num(v.Balance)}</strong></span>`:''}
-      ${prior?'<small>含历史数据 · 查看详情</small>':''}
+   return `${meters?`<small>${t('additional')}</small>`:''}${bars||`<span class="quotaMark"><span class="line"><span>${t('quotaLeft')}</span><strong>${text}</strong></span><span class="quotaMissing"></span></span>`}
+      ${v?.Balance!=null?`<span class="line">${t('balance')}<strong>${num(v.Balance)}</strong></span>`:''}
+      ${prior?`<small>${t('older')}</small>`:''}
       <small class="line"><span>${esc(status)}</span><span>${esc(shortTime(at))}</span></small>`
  }
  function quotaWindows(q){
@@ -81,26 +85,26 @@ const accountPage=(()=>{
  }
  function quotaDetails(q){
    if(!q)return ''
-   const pair=g=>quotaWindow(g.Primary,'主要')+quotaWindow(g.Secondary,'次要')
-   const windows=pair(q)+(q.Additional||[]).map((g,i)=>`<h3>分项额度 ${i+1}</h3>${pair(g)}`).join('')
-   const credits=q.Balance!=null?`<div><div class="line"><strong>积分余额</strong><span>${num(q.Balance)}</span></div>${q.BalanceAt?`<small>记录于 ${esc(shortTime(q.BalanceAt))}</small>`:''}</div>`:''
+   const pair=g=>quotaWindow(g.Primary,t('primary'))+quotaWindow(g.Secondary,t('secondary'))
+   const windows=pair(q)+(q.Additional||[]).map((g,i)=>`<h3>${t('additional')} ${i+1}</h3>${pair(g)}`).join('')
+   const credits=q.Balance!=null?`<div><div class="line"><strong>${t('balance')}</strong><span>${num(q.Balance)}</span></div>${q.BalanceAt?`<small>${t('recorded')} ${esc(shortTime(q.BalanceAt))}</small>`:''}</div>`:''
    return windows+credits
  }
- function requestTiming(t){
-   if(!t)return ''
-   const duration=ms=>ms>=1000?(ms/1000).toFixed(2)+' 秒':num(ms)+' 毫秒'
+ function requestTiming(timing){
+   if(!timing)return ''
+   const duration=ms=>ms>=1000?(ms/1000).toFixed(2)+' '+t('seconds'):num(ms)+' '+t('ms')
    const row=(label,ms)=>Number.isFinite(ms)?`<div class="line"><span>${label}</span><strong>${duration(ms)}</strong></div>`:''
-   const first=t.FirstTextMS!=null?' · 首字 '+duration(t.FirstTextMS):t.FirstToolMS!=null?' · 首个工具调用 '+duration(t.FirstToolMS):''
-   const cache=t.CachedTokens!=null?'，其中缓存 '+num(t.CachedTokens):''
-   return `<details class="spacer"><summary>转发耗时 ${duration(t.TotalMS)}${first}</summary>
+   const first=timing.FirstTextMS!=null?' · '+t('firstText')+' '+duration(timing.FirstTextMS):timing.FirstToolMS!=null?' · '+t('firstTool')+' '+duration(timing.FirstToolMS):''
+   const cache=timing.CachedTokens!=null?t('cached',num(timing.CachedTokens)):''
+   return `<details class="spacer"><summary>${t('forwarding')} ${duration(timing.TotalMS)}${first}</summary>
     <div class="quotaBox">
-     ${t.Reused?'<span>复用 WebSocket 连接</span>':row('账号授权',t.AuthMS)+row('WebSocket 握手',t.HandshakeMS)}
-     ${row('读取与校验请求',t.PrepareMS)}
-     <small>${t.Incremental?'增量请求':'未引用上一响应'} · 压缩前 ${num(t.BodyBytes)} 字节</small>
-     ${t.InputTokens!=null?`<small>Token：输入 ${num(t.InputTokens)}${cache} · 输出 ${num(t.OutputTokens)}</small>`:''}
-     ${row('收到首个响应事件',t.FirstEventMS)}${row('收到首段正文',t.FirstTextMS)}${row('收到首个完整工具调用',t.FirstToolMS)}
-     ${row('转发结束',t.TotalMS)}
-     <small>响应事件、正文、工具调用和结束时间均从开始向上游发送算起，包含网络等待，不含授权、握手和请求校验。</small>
+     ${timing.Reused?`<span>${t('reused')}</span>`:row(t('authorization'),timing.AuthMS)+row(t('handshake'),timing.HandshakeMS)}
+     ${row(t('prepare'),timing.PrepareMS)}
+     <small>${timing.Incremental?t('incremental'):t('standalone')} · ${t('bytes',num(timing.BodyBytes))}</small>
+     ${timing.InputTokens!=null?`<small>${t('tokenCounts',num(timing.InputTokens),cache,num(timing.OutputTokens))}</small>`:''}
+     ${row(t('firstEvent'),timing.FirstEventMS)}${row(t('textTime'),timing.FirstTextMS)}${row(t('toolTime'),timing.FirstToolMS)}
+     ${row(t('endTime'),timing.TotalMS)}
+     <small>${t('timingHint')}</small>
     </div></details>`
  }
  // The primary account belongs to the client. Keep its usage only while
@@ -112,22 +116,22 @@ const accountPage=(()=>{
    const codex={...primaryInfo,Stage:'bound'}
    const badge=codex.Plan||q?planBadge(codex):''
    const empty=q?.Balance==null&&!quotaWindows(q).some(Boolean)
-   const status=loading?'正在读取主账号额度…':primaryInfo.Error||(empty?'官方未返回可显示的额度':'')
+   const status=loading?t('readingPrimary'):problem(primaryInfo.Error)||(empty?t('emptyPrimary'):'')
    return `<div class="name"><span class="avatar">${icon('user',20)}</span>
-     <div><div class="planHeading"><h2>主账号</h2>${badge}</div><small>由 Codex 客户端管理</small></div></div>
+     <div><div class="planHeading"><h2>${t('primaryAccount')}</h2>${badge}</div><small>${t('managedByCodex')}</small></div></div>
      <div class="quotaCell" aria-live="polite">
       ${status?`<span class="${primaryInfo?.Error?'notice warn':'sub'}">${esc(status)}</span>`:`
-       <button type="button" class="plain planQuota" data-action="account-primary-details" aria-label="查看主账号额度详情" aria-describedby="primaryReadout" title="查看主账号额度详情和重置时间">
+       <button type="button" class="plain planQuota" data-action="account-primary-details" aria-label="${t('primaryDetails')}" aria-describedby="primaryReadout" title="${t('primaryDetailsHint')}">
         <span class="quotaReadout" id="primaryReadout">${quotaBar({Codex:codex})}</span>
        </button>`}
-      <button type="button" class="icon quotaSync" title="刷新主账号额度" aria-label="刷新主账号额度" data-action="account-primary-refresh" ${loading?'disabled':''}>${icon('refresh',16)}</button>
+      <button type="button" class="icon quotaSync" title="${t('primaryRefresh')}" aria-label="${t('primaryRefresh')}" data-action="account-primary-refresh" ${loading?'disabled':''}>${icon('refresh',16)}</button>
      </div>`
  }
  function primaryDetails(){
    delete editor.dataset.quota
-   editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">主账号额度</h2><button type="button" data-action="close" class="icon" aria-label="关闭">${icon('close')}</button></div>
+   editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">${t('primaryQuota')}</h2><button type="button" data-action="close" class="icon" aria-label="${t('close')}">${icon('close')}</button></div>
     <div class="panelBody quota"><div class="quotaBox">${quotaDetails(primaryInfo.Limits)}</div></div>
-    <div class="formFoot">${button('close','完成','','primary')}</div>`
+    <div class="formFoot">${button('close',t('done'),'','primary')}</div>`
    editor.showModal()
  }
  function drawPrimary(){
@@ -142,7 +146,7 @@ const accountPage=(()=>{
    drawPrimary()
    let result
    try{result=await api('account/primary-quota')}
-   catch(e){result={Error:e.message}}
+   catch(e){result={Error:e.cause||e.message}}
    primaryLoading=false
    if(view!=='accounts'||!state)return
    // Discard an old response if we left the page and came back mid-query.
@@ -162,18 +166,18 @@ const accountPage=(()=>{
  }
  function codexControls(a,c){
    const action=(kind,title,style='primary')=>button('account-quota-'+kind,title,'',style,a.ID)
-   const disconnect=action('disconnect',c?.Stage==='bound'?'退出登录':'取消登录','')
-   if(c?.Stage==='waiting')return `<p role="status">请在官方页面登录「${esc(a.Name)}」对应的账号和工作区，完成后回到这里核对。</p><div>${disconnect}</div>`
-   if(c?.Stage==='failed')return `<p role="alert" class="notice warn">${esc(c.Error)}</p><div>${disconnect}</div>`
-   if(c?.Stage==='confirm')return `<h3>确认关联 Codex 账号</h3><div>${esc(c.Email)}<br>${esc(c.Workspace||'未显示工作区名称')}</div>
-    <p class="sub">请核对「${esc(a.Name)}」的账号和工作区，确认后将使用同一份登录调用模型和查询额度。</p>
-    <div class="chips">${disconnect}${action('confirm','确认关联')}</div>`
-   if(c?.Stage==='bound')return `<div><h3>Codex 官方额度</h3><small>${c.Workspace?esc(c.Workspace)+' · ':''}${c.Limits?'查询于 '+esc(new Date(c.Limits.At).toLocaleString('zh-CN')):'点击刷新读取最新额度'}</small></div>
-    ${c.Error?`<p class="notice warn">${esc(c.Error)}</p>`:''}
-    ${quotaDetails(c.Limits)||(c.Limits?'<p class="sub">本次查询没有返回可显示的额度窗口或积分余额。</p>':'')}
-    <div class="chips">${disconnect}${action('refresh','刷新额度')}</div>`
-   return `<div><h3>登录 Codex</h3><p class="sub">本账号需要一次 Codex 登录才能调用模型和查询额度。原有模型别名会保留，主账号保持登录。</p></div>
-    <div>${action('start','登录 Codex')}</div>`
+   const disconnect=action('disconnect',c?.Stage==='bound'?t('signOut'):t('cancelLogin'),'')
+   if(c?.Stage==='waiting')return `<p role="status">${t('signInHint',esc(a.Name))}</p><div>${disconnect}</div>`
+   if(c?.Stage==='failed')return `<p role="alert" class="notice warn">${esc(problem(c.Error))}</p><div>${disconnect}</div>`
+   if(c?.Stage==='confirm')return `<h3>${t('confirmAccount')}</h3><div>${esc(c.Email)}<br>${esc(c.Workspace||t('workspaceMissing'))}</div>
+    <p class="sub">${t('confirmAccountHint',esc(a.Name))}</p>
+    <div class="chips">${disconnect}${action('confirm',t('confirmLink'))}</div>`
+   if(c?.Stage==='bound')return `<div><h3>${t('officialQuota')}</h3><small>${c.Workspace?esc(c.Workspace)+' · ':''}${c.Limits?t('checked')+' '+esc(new Date(c.Limits.At).toLocaleString(locale())):t('refreshHint')}</small></div>
+    ${c.Error?`<p class="notice warn">${esc(problem(c.Error))}</p>`:''}
+    ${quotaDetails(c.Limits)||(c.Limits?`<p class="sub">${t('emptyLimits')}</p>`:'')}
+    <div class="chips">${disconnect}${action('refresh',t('refreshLimits'))}</div>`
+   return `<div><h3>${t('signIn')}</h3><p class="sub">${t('loginHint')}</p></div>
+    <div>${action('start',t('signIn'))}</div>`
  }
  function updateQuotaBars(){
    clearTimeout(resetTimer)
@@ -199,21 +203,21 @@ const accountPage=(()=>{
  function quotaDialog(a,snapshot){
    clearTimeout(quotaTimer)
    const q=snapshot?.Status?snapshot:null,c=snapshot?.Codex
-   const [status,detail,style]=q?quotaStates[q.Status]||quotaStates.unknown:['暂无记录','当前网关启动后还没有此账号的推理结果。','']
+   const [status,detail,style]=q?quotaState(q.Status):[t('noHistory'),t('noHistoryHint'),'']
    const checks=quotaDetails(q)
    editor.dataset.quota=a.ID
-   editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">${a.Draft?'关联订阅账号':'订阅额度'}</h2><button type="button" data-action="close" aria-label="关闭" class="icon">${icon('close')}</button></div>
+   editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">${a.Draft?t('linkSubscription'):t('planQuota')}</h2><button type="button" data-action="close" aria-label="${t('close')}" class="icon">${icon('close')}</button></div>
     <div class="panelBody quota">
      <div class="line"><div>${planHeading(a,c)}<small>${esc(a.Hint||'ChatGPT')}</small></div>${pill(status,style)}</div>
      <div class="quotaBox spacer">${codexControls(a,c)}</div>
-     ${q?`<p class="sub spacer">最近请求 · ${esc(q.Model)}${q.Transport?' · '+esc(q.Transport):''} · ${esc(new Date(q.At).toLocaleString('zh-CN'))}</p>`:''}
+     ${q?`<p class="sub spacer">${t('recentRequest')} · ${esc(q.Model)}${q.Transport?' · '+esc(q.Transport):''} · ${esc(new Date(q.At).toLocaleString(locale()))}</p>`:''}
      ${requestTiming(q?.Timing)}
      <p class="spacer">${detail}</p>
-     ${checks?`<div class="quotaBox spacer"><h3>推理响应记录</h3>${checks}</div>`:q&&!c?'<p class="sub">本机暂无从推理响应中读到的额度数据。</p>':''}
-     <div class="spacer">${usageLink}<p class="sub">请核对浏览器登录的账号和工作区。额度以当前工作区为准。</p></div>
-     <p class="sub spacer">额度查询不发起模型请求。网关重启后可点击刷新重新读取。</p>
-     ${a.Issue?`<p class="notice warn spacer">${esc(a.Issue)}</p>`:''}
-    </div><div class="formFoot"><span id="feedback" role="alert"></span>${button('close','完成','','primary')}</div>`
+     ${checks?`<div class="quotaBox spacer"><h3>${t('responseHistory')}</h3>${checks}</div>`:q&&!c?`<p class="sub">${t('noUsageData')}</p>`:''}
+     <div class="spacer">${usageLink()}<p class="sub">${t('workspaceHint')}</p></div>
+     <p class="sub spacer">${t('noInference')}</p>
+     ${a.Issue?`<p class="notice warn spacer">${esc(problem(a.Issue))}</p>`:''}
+    </div><div class="formFoot"><span id="feedback" role="alert"></span>${button('close',t('done'),'','primary')}</div>`
    if(!editor.open)editor.showModal()
    if(c?.Stage==='waiting')quotaTimer=setTimeout(()=>watchQuota(a),1100)
  }
@@ -242,30 +246,30 @@ const accountPage=(()=>{
  async function quotaAction(a,kind,name){
    clearTimeout(quotaTimer)
    const current=state.planQuotas?.[a?.ID]?.Codex
-   if(kind==='disconnect'&&current?.Stage==='bound'&&!await ask('退出此 Codex 账号','此账号的模型调用和额度查询将停止，账号名称会保留。客户端主账号不受影响。','确认退出'))return
+   if(kind==='disconnect'&&current?.Stage==='bound'&&!await ask(t('signOutTitle'),t('signOutHint'),t('confirmSignOut')))return
    if(kind==='start'){
      const win=window.open('about:blank','_blank')
      if(win)win.opener=null
      try{
        const r=a?await api('account/quota-start',{ID:a.ID,Confirm:true}):await api('account/start',{Name:name,Confirm:true})
        const u=new URL(r.URL)
-       if(u.origin!=='https://auth.openai.com'||u.pathname!=='/oauth/authorize')throw Error('登录地址无效')
+       if(u.origin!=='https://auth.openai.com'||u.pathname!=='/oauth/authorize')throw Error(t('invalidLoginURL'))
        if(win&&!win.closed)win.location.replace(u.href)
        if(!a){
          load(await api('state'))
          a=state.accounts.find(v=>v.ID===r.ID)
-         if(!a)throw Error('无法读取登录进度，请刷新订阅账号')
+         if(!a)throw Error(t('loginUnavailable'))
        }
        const q={...state.planQuotas?.[a.ID],Codex:{Stage:'waiting'}}
        saveQuota(a,q)
        if(view==='accounts'){
          quotaDialog(a,q)
-         if(!win||win.closed)editor.querySelector('.quotaBox').insertAdjacentHTML('beforeend',`<a href="${esc(u.href)}" class="planLink" target="_blank" rel="noreferrer">打开 Codex 登录页 ↗</a>`)
+         if(!win||win.closed)editor.querySelector('.quotaBox').insertAdjacentHTML('beforeend',`<a href="${esc(u.href)}" class="planLink" target="_blank" rel="noreferrer">${t('openLogin')}</a>`)
        }
      }catch(e){win?.close();throw e}
      return
    }
-   if(quotaOpen(a))$('#feedback').textContent=kind==='disconnect'?'正在退出…':kind==='confirm'?'正在读取模型和额度…':'正在读取官方额度…'
+   if(quotaOpen(a))$('#feedback').textContent=kind==='disconnect'?t('signingOut'):kind==='confirm'?t('checkingModels'):t('checkingLimits')
    const data={ID:a.ID,Confirm:true}
    if(kind==='confirm')data.Challenge=current?.Challenge
    const sync=$$('.quotaSync').find(b=>b.dataset.id===a.ID)
@@ -286,12 +290,12 @@ const accountPage=(()=>{
    if(kind==='confirm'||kind==='disconnect'){
      load(await api('state'))
      if(quotaOpen(a))editor.close()
-     toast(kind==='confirm'?'已关联 Codex 账号，请在模型目录中选择要显示的模型':a.Draft?'已取消关联':'已退出此账号')
+     toast(kind==='confirm'?t('linked'):a.Draft?t('canceled'):t('signedOut'))
      return
    }
    saveQuota(a,q)
    if(quotaOpen(a))quotaDialog(a,q)
-   else toast('已更新额度')
+   else toast(t('updatedLimits'))
  }
  function content(){
    const accounts=state.accounts||[],n=state.native
@@ -299,46 +303,46 @@ const accountPage=(()=>{
    scheduleReset()
    const count=accounts.reduce((n,a)=>n+(a.Models?.length||0),0)
    const active=n.active&&!n.pending
-   return `<section class="panel panelBody primaryPlan" id="primaryAccount" aria-label="客户端主账号">${primaryContent()}</section>
+   return `<section class="panel panelBody primaryPlan" id="primaryAccount" aria-label="${t('clientPrimary')}">${primaryContent()}</section>
    <section class="panel plans">
-    <div class="line panelHead"><h2>关联订阅 · ${accounts.length-(draft?1:0)}</h2>
-      ${state.accountIssue||draft?'':button('account-add','关联账号','plus','primary')}</div>
-    ${state.accountIssue?`<p class="notice warn">${esc(state.accountIssue)}</p>`:''}
+    <div class="line panelHead"><h2>${t('linkedPlans')} · ${accounts.length-(draft?1:0)}</h2>
+      ${state.accountIssue||draft?'':button('account-add',t('linkAccount'),'plus','primary')}</div>
+    ${state.accountIssue?`<p class="notice warn">${esc(problem(state.accountIssue))}</p>`:''}
     ${accounts.length?accounts.map((a,i)=>{
       const m=a.Models?.length||0,stats=state.stats[a.ID],q=state.planQuotas?.[a.ID]
       const logged=a.Codex||q?.Codex?.Stage==='bound'
       const pending=q?.Codex&&q.Codex.Stage!=='bound'
       return `<div class="box planRow">
        <div class="name"><span class="avatar a${i%4}">${icon('accounts',20)}</span>
-       <div>${planHeading(a,q?.Codex)}<small>${esc(a.Hint||'ChatGPT')} · ${m} 个模型</small></div></div>
-       <div>${pending?pill(({waiting:'等待登录',confirm:'待确认',failed:'登录失败'})[q.Codex.Stage],'warn'):!logged?pill('待登录','warn'):a.Issue?pill('需要处理','warn'):pill('已登录','dot ok')}
+       <div>${planHeading(a,q?.Codex)}<small>${esc(a.Hint||'ChatGPT')} · ${t('modelCount',m)}</small></div></div>
+       <div>${pending?pill(({waiting:t('waiting'),confirm:t('pending'),failed:t('loginFailed')})[q.Codex.Stage],'warn'):!logged?pill(t('loginNeeded'),'warn'):a.Issue?pill(t('needsAction'),'warn'):pill(t('signedIn'),'dot ok')}
          ${logged&&q?.Transport?`<small>${esc(q.Transport)}</small>`:''}
-         <small>近 72 小时 · ${num(stats?.requests)} 次请求</small></div>
+         <small>${t('requestCount',num(stats?.requests))}</small></div>
        <div class="quotaCell">
-       <button type="button" class="plain planQuota" data-action="account-quota" data-id="${esc(a.ID)}" aria-label="查询额度" aria-describedby="quota-${i}" title="查看额度详情和官方用量页">
+       <button type="button" class="plain planQuota" data-action="account-quota" data-id="${esc(a.ID)}" aria-label="${t('viewLimits')}" aria-describedby="quota-${i}" title="${t('quotaHint')}">
          <span class="quotaReadout" id="quota-${i}">${quotaBar(state.planQuotas?.[a.ID])}</span>${icon('arrow',14)}
        </button>
-       <button type="button" class="icon quotaSync" title="刷新 Codex 额度" aria-label="刷新 Codex 额度" data-action="account-quota-refresh" data-id="${esc(a.ID)}" ${state.planQuotas?.[a.ID]?.Codex?.Stage==='bound'?'':'hidden'}>${icon('refresh',16)}</button></div>
-       <div class="chips">${pending?button('account-quota','查看登录进度','','primary',a.ID):logged?button('account-models','刷新模型','refresh','plain',a.ID):button('account-quota-start','登录 Codex','','primary',a.ID)}
-       ${a.Draft?'':button('account-rename','改名','','plain',a.ID)+button('account-remove','解除关联','','plain danger',a.ID)}</div>
-       ${a.Issue&&logged?`<p class="notice warn">${esc(a.Issue)}</p>`:''}
-       ${!logged&&!pending&&m?'<p class="sub notice">请登录同一账号的 Codex 以启用模型推理和额度查询。</p>':''}
+       <button type="button" class="icon quotaSync" title="${t('refreshCodex')}" aria-label="${t('refreshCodex')}" data-action="account-quota-refresh" data-id="${esc(a.ID)}" ${state.planQuotas?.[a.ID]?.Codex?.Stage==='bound'?'':'hidden'}>${icon('refresh',16)}</button></div>
+       <div class="chips">${pending?button('account-quota',t('loginProgress'),'','primary',a.ID):logged?button('account-models',t('refreshModels'),'refresh','plain',a.ID):button('account-quota-start',t('signIn'),'','primary',a.ID)}
+       ${a.Draft?'':button('account-rename',t('rename'),'','plain',a.ID)+button('account-remove',t('unlink'),'','plain danger',a.ID)}</div>
+       ${a.Issue&&logged?`<p class="notice warn">${esc(problem(a.Issue))}</p>`:''}
+       ${!logged&&!pending&&m?`<p class="sub notice">${t('relogin')}</p>`:''}
       </div>`
-    }).join(''):`<div class="box empty">使用 Codex 登录其他账号，一次登录即可使用模型和查询额度。<br>客户端主账号保持登录，无需导入密钥。</div>`}
+    }).join(''):`<div class="box empty">${t('noAccounts')}<br>${t('noImport')}</div>`}
    </section>
    <section class="panel panelBody plans">
-    <div class="line"><h2>在 Codex 中使用</h2>${count||n.pending?pill(n.active?n.pending?'目录待更新':'已发布':'待接入',active?'dot ok':'warn'):''}</div>
-    <p class="spacer">${n.pending?'请更新统一目录并重启客户端，移除或刷新过的模型也会同步。':count&&active?'在新会话中选择带账号名称的模型，使用该账号的订阅或积分。':'关联账号后，先在「模型目录」选择要显示的模型，再到「原生接入」确认并重启客户端。'}</p>
-    <p class="sub">推理、生图和改图使用所选账号，失败不切换账号。切换账号会发送可回放的消息、图片和代码，建议分开会话。${usageLink}</p>
-    ${count||n.pending?`<div class="chips spacer">${button('nav','模型目录','cube','','cube')}${button('nav','前往原生接入','arrow',active?'':'primary','link')}</div>`:''}
+    <div class="line"><h2>${t('usingCodex')}</h2>${count||n.pending?pill(n.active?n.pending?t('pendingCatalog'):t('published'):t('awaitingIntegration'),active?'dot ok':'warn'):''}</div>
+    <p class="spacer">${n.pending?t('syncModels'):count&&active?t('newChat'):t('chooseModels')}</p>
+    <p class="sub">${t('switchRisk')}${usageLink()}</p>
+    ${count||n.pending?`<div class="chips spacer">${button('nav',t('catalog'),'cube','','cube')}${button('nav',t('goIntegration'),'arrow',active?'':'primary','link')}</div>`:''}
    </section>`
  }
  function dialog(mode,a){
    const rename=mode==='rename'
-   editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">${rename?'修改账号名称':'关联订阅账号'}</h2></div>
-    <div class="panelBody">${!a||rename?field('planName','账号名称',a?.Name||'','maxlength="32" placeholder="例如：个人订阅" autocomplete="off"'):`<strong>${esc(a.Name)}</strong>`}
-     <p class="sub spacer">${rename?'新名称会显示在模型列表和统计中，请更新目录后重启客户端。':'在官方页面登录额外的 Codex 账号。登录由 Codex 保存在本机独立凭据库中，推理、生图、改图与额度查询共用此次登录，主账号保持不变。'}</p>
-    </div><div class="formFoot"><span id="feedback" role="alert"></span>${button('account-cancel','取消')}${button(rename?'account-save':'account-start',rename?'保存':'登录 Codex','','primary',a?.ID||'')}</div>`
+   editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">${rename?t('renameAccount'):t('linkSubscription')}</h2></div>
+    <div class="panelBody">${!a||rename?field('planName',t('accountName'),a?.Name||'',`maxlength="32" placeholder="${t('accountExample')}" autocomplete="off"`):`<strong>${esc(a.Name)}</strong>`}
+     <p class="sub spacer">${rename?t('renameHint'):t('linkHint')}</p>
+    </div><div class="formFoot"><span id="feedback" role="alert"></span>${button('account-cancel',t('cancel'))}${button(rename?'account-save':'account-start',rename?t('save'):t('signIn'),'','primary',a?.ID||'')}</div>`
    editor.showModal()
    editor.querySelector('input')?.focus()
  }
@@ -356,7 +360,7 @@ const accountPage=(()=>{
      case 'account-cancel':editor.close();break
      case 'account-start':{
        const name=editor.querySelector('input')?.value.trim()
-       if(!name)throw Error('请填写账号名称')
+       if(!name)throw Error(t('needName'))
        await quotaAction(null,'start',name)
        break
      }
@@ -377,15 +381,15 @@ const accountPage=(()=>{
        break
      }
      case 'account-models':
-       toast('正在获取订阅模型…')
+       toast(t('fetching'))
        load(await api('account/models',{ID:id}))
-       toast('已获取可用模型');break
+       toast(t('fetched'));break
      case 'account-remove':{
-       if(!await ask('解除订阅关联',`将从本机删除「${a.Name}」的授权和模型，退出该账号的 Codex 登录。不会退出客户端主账号，也不会取消订阅。`,'解除关联'))return
+       if(!await ask(t('unlinkTitle'),t('unlinkHint',a.Name),t('unlink')))return
        const {revoked}=await api('account/remove',{ID:id,Confirm:true})
        load(await api('state'))
-       if(revoked)toast('已解除关联')
-       else await ask('本机关联已删除','未确认远端撤销。请到 ChatGPT 设置中检查并断开该应用。','知道了')
+       if(revoked)toast(t('unlinked'))
+       else await ask(t('localOnly'),t('revokeHint'),t('ok'))
        break
      }
      }

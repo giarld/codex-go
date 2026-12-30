@@ -2,9 +2,9 @@
 
 // Keep chart data out of the regular configuration and overview requests.
 const usagePage=(()=>{
- const metrics={requests:'请求数',tokens:'总 Token',input_tokens:'输入 Token',output_tokens:'输出 Token',cache:'缓存命中率'}
+ const metrics={requests:'requests',tokens:'totalTokens',input_tokens:'inputTokens',output_tokens:'outputTokens',cache:'hitRate'}
  const palette=['#07997d','#5278dd','#d98929','#9861d1','#d35a81','#219bb8','#869536']
- const compact=new Intl.NumberFormat('zh-CN',{notation:'compact',maximumFractionDigits:1})
+ let compact
  let hours=72,metric='requests',source=null,report,sources,observer,sequence=0
  const dot=color=>`<svg width="10" height="10" aria-hidden="true"><circle cx="5" cy="5" r="5" fill="${color}"/></svg>`
  const at=(object,id)=>object&&Object.hasOwn(object,id)?object[id]:undefined
@@ -12,11 +12,12 @@ const usagePage=(()=>{
  function getSources(data){
    const ids=[...new Set([...Object.keys(data.names),...Object.keys(data.providers)])].sort()
    const entries=['',...ids].map((id,i)=>{
-     const name=id?(at(data.names,id)||id):'官方订阅'
+     const label=at(data.names,id)
+     const name=!id?t('official'):label&&id.startsWith('chatgpt/')?t('subscription')+' · '+label:label||id
      const color=palette[i]||`hsl(${Math.round(i*137.5)%360} 60% 50%)`
      return {id,name,color,counts:id?at(data.providers,id)||{}:data.subscription}
    })
-   const seen=new Set(['全部来源']),duplicates=new Set()
+   const seen=new Set([t('allSources')]),duplicates=new Set()
    for(const {name} of entries){
      if(seen.has(name))duplicates.add(name)
      seen.add(name)
@@ -50,25 +51,25 @@ const usagePage=(()=>{
 
  function breakdown(){
    function row({name,id,color,counts:s},subtotal=false){
-     const info=id?(Object.hasOwn(report.names,id)?id:'历史记录 · '+id):''
-     const detail=s.errors||s.inflight?`<small>${num(s.inflight)} 处理中 · ${num(s.errors)} 错误</small>`:''
+     const info=id?(Object.hasOwn(report.names,id)?id:t('historical')+' · '+id):''
+     const detail=s.errors||s.inflight?`<small>${t('requestStatus',num(s.inflight),num(s.errors))}</small>`:''
      const cache=s.cache_input_tokens?`<small>${num(s.cached_tokens)} / ${num(s.cache_input_tokens)}</small>`:''
      return `<tr class="${subtotal?'subtotal':'usageRow'}">
        <th scope="row"><div class="name">${color?dot(color):''}<div>${esc(name)}${info?`<small>${esc(info)}</small>`:''}</div></div></th>
-       <td data-label="请求数">${num(s.requests)}${detail}</td>
-       <td data-label="总 Token"><b>${tokenTotal(s)}</b></td>
-       <td data-label="输入 Token">${display(s,'input_tokens')}</td>
-       <td data-label="输出 Token">${display(s,'output_tokens')}</td>
-       <td data-label="用量报告">${s.usage_reports?num(s.usage_reports)+' 次':'未报告'}</td>
-       <td data-label="缓存命中率">${hitRate(s)}${cache}</td>
+       <td data-label="${t('requests')}">${num(s.requests)}${detail}</td>
+       <td data-label="${t('totalTokens')}"><b>${tokenTotal(s)}</b></td>
+       <td data-label="${t('inputTokens')}">${display(s,'input_tokens')}</td>
+       <td data-label="${t('outputTokens')}">${display(s,'output_tokens')}</td>
+       <td data-label="${t('reports')}">${s.usage_reports?t('reportCount',num(s.usage_reports)):t('notReported')}</td>
+       <td data-label="${t('hitRate')}">${hitRate(s)}${cache}</td>
      </tr>`
    }
    const third=sources.filter(s=>s.id&&!s.id.startsWith('chatgpt/')).length
    const linked=sources.length-1-third
-   return `<section class="panel breakdown"><div class="panelHead line"><h2>来源明细</h2><span class="sub">近 ${hours} 小时 · ${linked} 个关联订阅 · ${third} 个第三方供应商</span></div>
-     <table><thead><tr><th>来源</th><th>请求数</th><th>总 Token</th><th>输入 Token</th><th>输出 Token</th><th>用量报告</th><th>缓存命中率</th></tr></thead>
-     <tbody>${sources.map(s=>row(s)).join('')}${third>1?row({name:'第三方合计',counts:report.third_party},true):''}</tbody></table>
-     <div class="usageNote sub">仅统计经本机网关转发的请求，官方直连不计入。缓存命中率按命中的输入 Token 占已报告缓存用量的输入 Token 比例计算。${linked?accountPage.usageLink:''}</div></section>`
+   return `<section class="panel breakdown"><div class="panelHead line"><h2>${t('breakdown')}</h2><span class="sub">${t('sources',hours,linked,third)}</span></div>
+     <table><thead><tr><th>${t('source')}</th><th>${t('requests')}</th><th>${t('totalTokens')}</th><th>${t('inputTokens')}</th><th>${t('outputTokens')}</th><th>${t('reports')}</th><th>${t('hitRate')}</th></tr></thead>
+     <tbody>${sources.map(s=>row(s)).join('')}${third>1?row({name:t('totalThird'),counts:report.third_party},true):''}</tbody></table>
+     <div class="usageNote sub">${t('usageNote')}${linked?accountPage.usageLink():''}</div></section>`
  }
 
  function stamp(minute,date=false){
@@ -91,7 +92,7 @@ const usagePage=(()=>{
    const values=points.map(point=>visible.map(s=>value(at(point,s.id),metric)))
    const hasData=values.some(group=>group.some(v=>metric==='requests'?v>0:v!==null))
    if(!hasData){
-     const empty=metric==='requests'?'这段时间没有已完成的请求':rate?'这段时间没有缓存用量报告':'这段时间没有 Token 用量报告'
+     const empty=metric==='requests'?t('emptyRequests'):rate?t('emptyCache'):t('emptyTokens')
      plot.innerHTML=`<div class="noSeries">${icon('chart',30)}${empty}</div>`
      return
    }
@@ -133,7 +134,7 @@ const usagePage=(()=>{
        })
      })
    }
-   plot.innerHTML=`<svg class="usagePlot" role="slider" tabindex="0" aria-label="${metrics[metric]}趋势，按左右键查看各时段" aria-valuemin="1" aria-valuemax="${points.length}" aria-valuenow="${points.length}" viewBox="0 0 ${width} ${plot.clientHeight}">
+   plot.innerHTML=`<svg class="usagePlot" role="slider" tabindex="0" aria-label="${t('inspectTrend',t(metrics[metric]))}" aria-valuemin="1" aria-valuemax="${points.length}" aria-valuenow="${points.length}" viewBox="0 0 ${width} ${plot.clientHeight}">
      <rect id="interval" width="${dx}" y="${top}" height="${bottom-top}" fill="var(--soft)" visibility="hidden"/>${svg}</svg>
      <div class="plotTip" hidden></div>`
    const chart=plot.firstElementChild,tip=plot.lastElementChild,interval=chart.querySelector('#interval')
@@ -170,11 +171,11 @@ const usagePage=(()=>{
  function renderTrend(){
    const visible=source===null?sources:sources.filter(s=>s.id===source)
    const sums=totals(visible),step=report.step_minutes
-   const filters=[{label:'全部来源',id:null},...sources]
-   $('#trend').innerHTML=`<div class="usageMetrics" role="group" aria-label="趋势指标">
-     ${Object.entries(metrics).map(([key,label])=>`<button data-metric="${key}" aria-pressed="${key===metric}"><span>${label}</span><b>${display(sums,key)}</b></button>`).join('')}</div>
-     <div class="trendHead line"><div><h2>${metrics[metric]}趋势</h2><small>按完成时间 · ${step===60?'每小时':'每 '+step+' 分钟'}</small></div>
-     <div class="legend chips" role="group" aria-label="选择来源">${filters.map(({id,label,color},i)=>
+   const filters=[{label:t('allSources'),id:null},...sources]
+   $('#trend').innerHTML=`<div class="usageMetrics" role="group" aria-label="${t('metrics')}">
+     ${Object.entries(metrics).map(([key,label])=>`<button data-metric="${key}" aria-pressed="${key===metric}"><span>${t(label)}</span><b>${display(sums,key)}</b></button>`).join('')}</div>
+     <div class="trendHead line"><div><h2>${t('trend',t(metrics[metric]))}</h2><small>${t('byCompletion')} · ${step===60?t('hourly'):t('interval',step)}</small></div>
+     <div class="legend chips" role="group" aria-label="${t('selectSource')}">${filters.map(({id,label,color},i)=>
        `<button data-series="${i}" aria-pressed="${source===id}">${color?dot(color):''}<span>${esc(label)}</span></button>`
      ).join('')}</div></div>
      <div id="plot"></div>`
@@ -202,24 +203,25 @@ const usagePage=(()=>{
      report=data;hours=range;sources=getSources(data)
      if(!sources.some(s=>s.id===source))source=null
      for(const b of $$('[data-hours]'))b.setAttribute('aria-pressed',Number(b.dataset.hours)===hours)
-     $('#usageTime').textContent='本机时间 · 数据更新于 '+new Date().toLocaleTimeString('zh-CN',{hour12:false})
-     body.innerHTML=(data.storage_error?'<p class="notice warn">本机用量文件读写异常，统计可能不完整。</p>':'')+
+     $('#usageTime').textContent=t('usageTime',new Date().toLocaleTimeString(locale(),{hour12:false}))
+     body.innerHTML=(data.storage_error?`<p class="notice warn">${t('storageError')}</p>`:'')+
        '<section id="trend" class="panel"></section>'+breakdown()
      renderTrend()
    }catch(err){
      if(seq!==sequence)return
      if(report)toast(err.message)
      else {
-       $('#usageTime').textContent='未能读取用量，请刷新重试。'
+       $('#usageTime').textContent=t('usageError')
        body.innerHTML=`<p class="notice warn">${esc(err.message)}</p>`
      }
    }finally{if(seq===sequence)body.removeAttribute('aria-busy')}
  }
 
  function open(){
-   $('#page').innerHTML=`<div class="line title usageTitle"><div><h1>用量统计</h1><div id="usageTime" class="sub">正在读取本机数据…</div></div>
-     <div class="chips"><div class="range" role="group" aria-label="统计时段">${[1,24,72].map(h=>`<button data-hours="${h}" aria-pressed="${hours===h}">近 ${h} 小时</button>`).join('')}</div>
-     <button id="refreshUsage">${icon('refresh')}刷新</button></div></div>
+   compact=new Intl.NumberFormat(locale(),{notation:'compact',maximumFractionDigits:1})
+   $('#page').innerHTML=`<div class="line title usageTitle"><div><h1>${t('usageTitle')}</h1><div id="usageTime" class="sub">${t('reading')}</div></div>
+     <div class="chips"><div class="range" role="group" aria-label="${t('range')}">${[1,24,72].map(h=>`<button data-hours="${h}" aria-pressed="${hours===h}">${t('lastHours',h)}</button>`).join('')}</div>
+     <button id="refreshUsage">${icon('refresh')}${t('refresh')}</button></div></div>
      <div id="usageBody"></div>`
    $('#refreshUsage').onclick=()=>refresh(hours)
    for(const b of $$('[data-hours]'))b.onclick=()=>refresh(Number(b.dataset.hours))

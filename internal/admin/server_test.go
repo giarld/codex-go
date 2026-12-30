@@ -32,6 +32,26 @@ func (f *fakeStartup) Set(v bool) error {
 	return nil
 }
 
+func TestLanguageFallback(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".ui-language"), []byte("unknown"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := newLanguage(dir).Current(); got != "zh-CN" {
+		t.Fatalf("invalid preference selected %q", got)
+	}
+	// A failed write must not switch the running menu or future pages.
+	lang := newLanguage(filepath.Join(dir, "missing"))
+	if lang.set("en") == nil || lang.Current() != "zh-CN" {
+		t.Fatal("unsaved language took effect")
+	}
+	select {
+	case <-lang.Changed():
+		t.Fatal("tray notified after failed write")
+	default:
+	}
+}
+
 func TestAdministration(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
@@ -68,6 +88,7 @@ func TestAdministration(t *testing.T) {
 	}
 	post("state", "{}", 401)
 	post("update", "{}", 401)
+	post("language", `{"Language":"en"}`, 401)
 	post("usage", `{"Hours":72}`, 401)
 	post("stop", `{"Confirm":true}`, 401)
 	post("autostart", `{"Confirm":true,"Enabled":true}`, 401)
@@ -78,6 +99,36 @@ func TestAdministration(t *testing.T) {
 	}
 	token = login.Session
 	post("login", body, 401)
+	checkLanguage := func(want string) {
+		t.Helper()
+		for _, path := range []string{"/admin", "/admin/stats"} {
+			r := httptest.NewRequest("GET", path, nil)
+			r.Host = g.Addr()
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `<html lang="`+want+`">`) {
+				t.Fatalf("%s: expected %s before authentication", path, want)
+			}
+		}
+		if got := newLanguage(dir).Current(); got != want {
+			t.Fatalf("reopened with language %q, want %q", got, want)
+		}
+	}
+	post("language", `{"Language":"fr"}`, 400)
+	post("language", `{}`, 400)
+	checkLanguage("zh-CN")
+	if _, err := os.Stat(filepath.Join(dir, ".ui-language")); !os.IsNotExist(err) {
+		t.Fatal("preference written without a valid authenticated request")
+	}
+	post("language", `{"Language":"en"}`, 200)
+	checkLanguage("en")
+	select {
+	case <-s.Language.Changed():
+	default:
+		t.Fatal("tray was not notified")
+	}
+	post("language", `{"Language":"zh-CN"}`, 200)
+	checkLanguage("zh-CN")
 	post("restore", "{}", 409)
 	state := post("state", "{}", 200)
 	post("autostart", `{"Confirm":true}`, 409)

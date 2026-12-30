@@ -1,80 +1,84 @@
 # codex-go
 
-在 Codex 桌面应用和 CLI 的同一个模型列表里，选择主账号、其他 ChatGPT 订阅账号或第三方供应商的模型。你可以在中文管理台中调整模型名称、排序和显示范围，也可以查看订阅额度和最近 72 小时的用量。
+English | [简体中文](README.zh-CN.md)
 
-**默认保持官方直连。** 安装或启动 codex-go 不会改变 Codex 的连接方式。只有在管理台确认「原生接入」后，Codex 才会通过本机网关发送请求。
+Use one model picker in the Codex desktop app and CLI for your primary account, other ChatGPT subscriptions, and third-party providers. In the local dashboard, you can rename, reorder, or hide models, check subscription limits, and review up to 72 hours of usage.
 
-## 下载与安装
+**Codex connects directly to the official service by default.** Installing or opening codex-go does not change that. Requests pass through the local gateway only after you confirm the change under **Integration**.
 
-从 [最新版本](https://github.com/giarld/codex-go/releases/latest) 下载对应系统的安装包。每个安装包都附有同名 `.sha256` 文件，可用于核对下载是否完整。
+## Download and install
 
-| 系统 | 安装方法 |
+Download the installer for your platform from the [latest release](https://github.com/giarld/codex-go/releases/latest). Each installer comes with a matching `.sha256` file so you can verify the download.
+
+| Platform | Installation |
 | --- | --- |
-| Windows x64 | 双击 `.msi`，按需勾选「创建桌面快捷方式」。安装后从开始菜单打开 codex-go。安装包未签名。 |
-| macOS 13 及以上（Apple Silicon 和 Intel） | 打开 `.dmg`，将 `codex-go.app` 拖到「应用程序」，推出映像后打开应用。应用使用本地签名，未经 Apple 公证。 |
+| Windows x64 | Run the `.msi`. Check `创建桌面快捷方式` if you want a desktop shortcut. Open codex-go from the Start menu. The installer is unsigned. |
+| macOS 13 or later (Apple Silicon and Intel) | Open the `.dmg`, drag `codex-go.app` to Applications, eject the disk image, then open the app. It is locally signed and not notarized by Apple. Allow Keychain access if prompted on first launch. |
 
-首次打开时，浏览器会自动显示管理台。以后可以从 Windows 通知区域或 macOS 菜单栏的 codex-go 图标选择「打开管理台」。在 macOS 上，也可以再次打开应用来显示管理台。首次启动时如提示访问钥匙串，请先完成授权。
+The dashboard opens in your browser. **Select English in the upper-right corner** to switch from Simplified Chinese. The codex-go menu in the Windows system tray or macOS menu bar switches to English too. The gateway remembers your choice after a restart. Select **中文** to switch back.
 
-## 第一次使用
+To reopen the dashboard, select **Open dashboard** from the codex-go icon in the system tray or menu bar. On macOS you can also open the app again. Closing the browser tab leaves the gateway running.
 
-先在 Codex 中登录主账号，确认能看到官方模型。如果只使用主账号，无需添加供应商或关联其他账号。在「模型目录」调整官方模型的显示和顺序后，直接前往「原生接入」。如果还想使用其他模型，可按下面的步骤添加。
+## First steps
 
-### 关联其他 ChatGPT 订阅账号
+Sign in to your primary account in Codex and check that the official models appear. If you only want to customize that list, choose which models to show and arrange them under **Models**, then skip to [Connect Codex](#connect-codex). You do not need another account or a provider.
 
-1. 在管理台的「订阅账号」中点击「关联账号」，填写便于区分的名称。
-2. 点击「登录 Codex」，在官方页面选择要关联的账号和工作区。回到管理台核对邮箱和工作区，再点击「确认关联」。
-3. 在「模型目录」中选择要显示的模型，调整顺序。使用关联模型时，推理、原生生图和改图都使用所选账号的订阅或积分。
+### Link another ChatGPT subscription
 
-**生图与改图**：请在同一账号的会话里编辑原图。登录失效、权限不足或额度用尽时，网关不会改用主账号。重启网关或更新统一目录后，请发起新一轮请求。
+1. Select **Accounts → Link account** and enter a name to identify the account’s models.
+2. Select **Sign in to Codex**. Choose the account and workspace on the official sign-in page. Return to the dashboard, verify the email address and workspace, and select **Confirm link**.
+3. Under **Models**, choose which models to show and arrange them. Inference, image generation, and image editing use the selected account’s subscription or credits.
 
-在「模型目录」的「推理与速度」列查看哪些关联模型支持 **Fast**。同名模型在不同账号下可能有不同的速度选项。选中支持 Fast 的模型后，可通过桌面端的速度菜单或 CLI 的 `/fast` 命令切换。网关不会自动开启 Fast，使用时可能消耗更多额度或积分。
+**Image editing:** Edit the original image in a conversation that uses the same account. If the sign-in expires, access is denied, or you reach a limit, the gateway does not fall back to your primary account. Start a new turn after restarting the gateway or updating the unified catalog.
 
-### 添加第三方模型
+Under **Models → Reasoning and speed**, look for **Fast**. Availability can differ between accounts even for the same model. Select a supported model, then use the desktop speed menu or `/fast` in the CLI. The gateway does not enable Fast automatically. It may use more of your allowance or credits.
 
-1. 在「供应商」中点击「添加供应商」，填写供应商提供的 API 根地址和 API Key，勾选「启用供应商」。供应商需支持 Responses API 和流式响应。
-2. 点击「获取模型」，勾选所需模型，再点击「加入所选模型」。若供应商不提供模型列表，可用「手动添加」。
-3. 确认模型已启用，点击「保存配置」。
+### Add a third-party provider
 
-### 让模型出现在 Codex 中
+1. Select **Providers → Add provider**. Enter the provider’s API base URL and its own API key, then check **Enable provider**. The provider must support the Responses API and streaming.
+2. Select **Fetch models**, check the models you want, and select **Add selected models**. If the provider does not list models, use **Add manually**.
+3. Check that the models are enabled, then select **Save configuration**.
 
-等当前任务结束，在「原生接入」中核对配置路径和变更内容，点击「备份并接入」并确认。已经接入时，点击「更新统一目录」。**完全退出并重新打开 Codex**，然后在桌面应用的模型菜单或 CLI 的 `/model` 中选择模型。
+### Connect Codex
 
-建议不同账号分开会话，先用不含敏感信息的新会话试用。切换账号或供应商时，对话历史、图片、代码和工具结果可能一并发送给新选择的服务，第三方也可能收费。若切换后收到 `409`，请切回原模型，检查并整理文字摘要，再用摘要开启新会话。
+Wait for active tasks to finish. Under **Integration**, review the configuration path and proposed changes. Select **Back up and connect** and confirm. If already connected, select **Update unified catalog** instead. **Fully quit and reopen Codex**, then select a model in the desktop model picker or with `/model` in the CLI.
 
-## 日常使用
+Use separate conversations for different accounts. Start with a new chat that contains no sensitive information. When you switch accounts or providers, the new service may receive conversation history, images, code, and tool results. Third-party providers may charge for requests. If switching returns `409`, switch back to the original model, prepare and review a text summary, and use it to start a new chat.
 
-- **查看额度和用量**：在「订阅账号」刷新主账号和关联订阅的剩余额度，点击额度条查看重置时间和分项详情；在「统计」选择近 1、24 或 72 小时，查看各账号和供应商的请求数、Token 用量及缓存命中率。官方直连流量不会计入统计。
-- **查看转发耗时**：点击关联账号的额度条，展开「转发耗时」，可以查看最近一次已结束请求的握手、首字或工具调用耗时，以及连接复用和缓存情况。
-- **跟随系统启动**：在「概览」中开启并确认。默认关闭。开启后，登录系统时网关在后台运行，不会自动打开浏览器。
-- **更新模型**：隐藏的模型会移到目录末尾，重新显示后回到原来的排序位置。添加、改名、排序或隐藏模型后，更新统一目录并重启 Codex。切换列表中已有的模型无需重启。
-- **保护凭据**：不要把官方登录凭据填入第三方 API Key 输入框，也不要分享管理台登录链接、配置或备份。
+## Everyday use
 
-## 恢复官方直连
+- **Limits and usage:** Under **Accounts**, refresh limits for your primary or linked accounts. Select a usage bar for details and reset times. Under **Usage**, compare requests, token counts, and cache hit rates over the last 1, 24, or 72 hours. Direct connections bypass the gateway and are not counted.
+- **Request timing:** Select a linked account’s usage bar and expand **Forwarding time** to see handshake, first text, and tool call timing for the last completed request, along with connection reuse and caching details.
+- **Start at login:** Turn this on under **Overview** and confirm. It is off by default. When enabled, the gateway starts in the background at login without opening a browser.
+- **Update models:** Hidden models move to the end of the list and return to their previous positions when shown again. After adding, renaming, reordering, or hiding models, update the unified catalog and restart Codex. Switching between models already in the list does not require a restart.
+- **Protect credentials:** Never enter official sign-in credentials in a third-party API key field. Do not share dashboard sign-in links, configuration files, or backups.
 
-原生接入仍属实验功能。**只选回官方模型或停止网关并不会恢复直连。** 接入期间请保持网关运行，否则 Codex 可能无法使用模型。
+## Restore the direct connection
 
-先选回官方模型并退出 Codex，在管理台点击「原生接入 → 恢复官方直连」，完成后重新打开 Codex。
+Integration is experimental. **Switching to an official model or stopping the gateway does not restore the direct connection.** Keep the gateway running while connected, or Codex may lose access to models.
 
-如果管理台无法打开，先退出 Codex，再按安装位置执行离线恢复。恢复后重新打开 Codex。
+Switch back to an official model and quit Codex. In the dashboard, select **Integration → Restore direct connection**, confirm, then reopen Codex.
 
-**Windows（PowerShell）**
+If the dashboard will not open, quit Codex and run the offline restore command for your installation. Reopen Codex when it finishes.
+
+**Windows (PowerShell)**
 
 ```powershell
 & "$env:LOCALAPPDATA\codex-go\codex-go.exe" restore
 ```
 
-**macOS（终端）**
+**macOS (Terminal)**
 
 ```sh
 /Applications/codex-go.app/Contents/MacOS/codex-go restore
 ```
 
-## 升级与卸载
+## Update or uninstall
 
-- **检查更新**：打开管理台后，网关会匿名查询 GitHub 正式版。有新版时，点击「运行中」左侧的「更新」即可下载本机安装包，不会自动安装或停机。主题按钮左侧的 GitHub 图标可打开项目仓库。
-- **升级**：等当前任务结束，从托盘或菜单栏选择「停止网关并退出」，再安装新版。从 0.6.7 或更早版本升级后，如有关联账号，请在「订阅账号」中逐个点击「刷新模型」，再点击「原生接入 → 更新统一目录」，完全退出并重新打开 Codex。只刷新额度不会同步 Fast 档位。
-- **卸载**：先恢复官方直连，关闭「跟随系统启动」，再停止网关。Windows 从开始菜单卸载；macOS 从安装映像打开「卸载 codex-go」。卸载会保留本机配置和备份。
+- **Check for updates:** Opening the dashboard triggers an anonymous check for stable releases on GitHub. If **Update** appears beside **Running**, select it to download the installer for your platform. It does not stop the gateway or install the update automatically. The GitHub icon opens the project repository.
+- **Update:** Wait for active tasks to finish. In the tray or menu bar, select **Stop gateway and quit → Confirm stop**, then install the new version. If upgrading from 0.6.7 or earlier, select **Refresh models** for each linked account under **Accounts**, then **Integration → Update unified catalog**. Fully quit and reopen Codex. Refreshing limits alone does not update Fast availability.
+- **Uninstall:** First restore the direct connection, turn off **Start at login**, and stop the gateway. On Windows, uninstall from the Start menu. On macOS, open `卸载 codex-go` from the disk image. Uninstalling keeps your local configuration and backups.
 
 ---
 
-codex-go 是面向 Codex 用户的第三方工具，项目自身尚未指定开源许可证。[第三方许可声明](third_party/)
+codex-go is a third-party tool for Codex users. The project has not yet specified a license for its own code. See [third-party license notices](third_party/).

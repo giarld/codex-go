@@ -2,6 +2,10 @@
 
 package main
 
-import "context"
+import (
+	"context"
 
-func runTray(context.Context, string, func() error, func()) {}
+	"codex-go/internal/admin"
+)
+
+func runTray(context.Context, string, *admin.Language, func() error, func()) {}

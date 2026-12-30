@@ -27,8 +27,8 @@ const icons={
 const icon=(id,size=17)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[id]}"/></svg>`
 const button=(action,text,i='',cls='',id='')=>`<button type="button" data-action="${action}" data-id="${esc(id)}" class="${cls}">${i?icon(i):''}${text}</button>`
 const pill=(text,cls='')=>`<span class="pill ${cls}">${esc(text)}</span>`
-const pages={home:'概览',accounts:'订阅账号',server:'供应商',cube:'模型目录',chart:'统计',link:'原生接入'}
-const num=v=>Number(v||0).toLocaleString('zh-CN')
+const pages={home:'home',accounts:'accounts',server:'providers',cube:'catalog',chart:'usage',link:'integration'}
+const num=v=>Number(v||0).toLocaleString(locale())
 let state,view='home',noticeTimer,activity=false,updated='',session=sessionStorage.getItem('session')||''
 const editor=$('#editor'),confirmBox=$('#confirm')
 function setTheme(theme){
@@ -38,22 +38,62 @@ function setTheme(theme){
 }
 setTheme(localStorage.getItem('theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))
 $('#theme').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark')
+function updateTitle(){
+ const link=$('#update')
+ if(!link.dataset.version)return
+ link.title=t('download',link.dataset.version)
+ link.setAttribute('aria-label',link.title)
+}
+function translateShell(){
+ const language=$('#language'),english=locale()==='en'
+ language.textContent=english?'中文':'English'
+ language.lang=english?'zh-CN':'en'
+ language.title=t('language')
+ $('nav').setAttribute('aria-label',t('navigation'))
+ $('#github').title=t('github')
+ $('#github').setAttribute('aria-label',t('github'))
+ $('#theme').setAttribute('aria-label',t('theme'))
+ $('#update b').textContent=t('update')
+ updateTitle()
+ $('[data-action=stop]').textContent=t('stop')
+}
+translateShell()
+document.title=t('dashboard')
+$('#status').textContent=t('connecting')
+$('#page').textContent=t('verifying')
+$('#language').onclick=async()=>{
+ if(activity||!state)return
+ activity=true
+ $('#language').disabled=true
+ try{
+   const {language}=await api('language',{Language:$('#language').lang})
+   const filter=$('#filter')?.value
+   document.documentElement.lang=language
+   $('#toast').hidden=true
+   translateShell()
+   render()
+   if(filter&&$('#filter')){
+     $('#filter').value=filter
+     $('#filter').dispatchEvent(new Event('input'))
+   }
+ }catch(err){toast(err.message)}
+ finally{activity=false;$('#language').disabled=!state}
+}
 function toast(msg){
  $('#toast').textContent=msg;$('#toast').hidden=false
  clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('#toast').hidden=true,4300)
 }
-const reopenHint='通过 codex-go 重新打开管理台。'
-const restoreHint='若无法启动网关，请运行 codex-go restore 恢复官方直连，再重启客户端。'
 function accessError(reason){
- return Error(state?reason+'。'+reopenHint:reason)
+ return Error(state?reason+(locale()==='en'?'. ':'。')+t('reopen'):reason)
 }
 async function api(action,payload={}){
  let r
  try{r=await fetch('/admin/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Codex-Go':'admin','X-Session':session},body:JSON.stringify(payload),signal:AbortSignal.timeout(action.startsWith('account/')?35000:18000)})}
- catch{throw accessError('无法连接本机网关')}
+ catch{throw accessError(t('disconnected'))}
  const data=await r.json()
- if(r.status===401)throw accessError(data.error)
- if(!r.ok)throw Error(data.error||'操作失败')
+ if(r.status===401)throw accessError(problem(data.error))
+ // A cached quota error may need to be rendered again in another language.
+ if(!r.ok)throw Error(problem(data.error)||t('failed'),{cause:data.error})
  return data
 }
 async function checkUpdate(){
@@ -64,14 +104,14 @@ async function checkUpdate(){
    link.insertAdjacentHTML('afterbegin',icon('download',15))
    link.href=url
    link.querySelector('span').textContent='v'+version
-   link.title='下载更新 v'+version+'（安装前请先停止网关）'
-   link.setAttribute('aria-label',link.title)
+   link.dataset.version=version
+   updateTitle()
    link.hidden=false
  }catch{/* 更新检测失败不影响管理台。 */}
 }
 function ask(title,body,yes){
  return new Promise(resolve=>{
- confirmBox.innerHTML=`<div class="panelBody"><h2 id="confirm-title">${title}</h2><p class="spacer">${esc(body)}</p></div><div class="formFoot">${button('cancel','取消')}${button('yes',yes,'','primary')}</div>`
+ confirmBox.innerHTML=`<div class="panelBody"><h2 id="confirm-title">${title}</h2><p class="spacer">${esc(body)}</p></div><div class="formFoot">${button('cancel',t('cancel'))}${button('yes',yes,'','primary')}</div>`
  confirmBox.returnValue=''
  confirmBox.onclose=()=>resolve(confirmBox.returnValue==='yes')
  confirmBox.showModal()
@@ -81,14 +121,14 @@ function diagram(){
  return `<svg viewBox="0 0 360 184" class="diagram" aria-hidden="true"><defs><pattern id="grid" width="13" height="13" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="currentColor" opacity=".16"/></pattern></defs><rect width="360" height="184" fill="url(#grid)"/><g fill="none" stroke="currentColor" stroke-width="1.6"><path opacity=".55" d="M39 92H285M151 92C221 92 191 34 239 34H285 M151 92C221 92 191 150 239 150H285"/><path stroke-dasharray="3 5" d="M96 92h30M222 92h46M244 34h26M244 150h26"/></g><g fill="currentColor"><circle cx="91" cy="92" r="4"/><circle cx="241" cy="34" r="4"/><circle cx="225" cy="92" r="4"/><circle cx="247" cy="150" r="4"/></g><g fill="var(--card)" stroke="var(--grid)" stroke-width="1.5"><rect x="11" y="68" width="48" height="48" rx="13"/><rect x="275" y="13" width="42" height="42" rx="11"/><rect x="275" y="71" width="42" height="42" rx="11"/><rect x="275" y="129" width="42" height="42" rx="11"/></g><rect x="114" y="54" width="76" height="76" rx="21" fill="currentColor" opacity=".12"/><rect x="121" y="61" width="62" height="62" rx="16" fill="#007760"/><g stroke="white" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="m137 82 10 10-10 10m18 0h13m-12-20h11v11m-11 0 11-11"/></g><g stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round" stroke-linecap="round"><path d="m31 85-7 7 7 7m8-14 7 7-7 7 M296 23l10 6v11l-10 6-10-6V29z M286 29l10 6 10-6 M296 35v11 M287 85h18v6h-18z M287 95h18v6h-18z M286 150h5l4-9 4 18 3-9h4"/></g></svg>`
 }
 const tokenTotal=s=>s?.usage_reports?num(s.input_tokens+s.output_tokens):'—'
-const hitRate=s=>s?.cache_input_tokens?(100*s.cached_tokens/s.cache_input_tokens).toFixed(1)+'%':'未报告'
+const hitRate=s=>s?.cache_input_tokens?(100*s.cached_tokens/s.cache_input_tokens).toFixed(1)+'%':t('notReported')
 function suppliers(){
  const entries=Object.entries(state.providers||{})
- if(!entries.length)return '<div class="empty">还没有供应商，点击“添加供应商”开始配置。</div>'
- return `<div class="tableWrap"><table class="suppliers"><thead><tr><th>供应商</th><th>状态</th><th class="columnHide">启用模型</th><th class="columnHide">请求数</th><th class="columnHide">Token</th><th class="columnHide">缓存命中率</th><th class="columnHide">最近耗时</th><th>操作</th></tr></thead><tbody>${entries.map(([id,p],i)=>{
+ if(!entries.length)return `<div class="empty">${t('noProviders')}</div>`
+ return `<div class="tableWrap"><table class="suppliers"><thead><tr><th>${t('provider')}</th><th>${t('status')}</th><th class="columnHide">${t('enabledModels')}</th><th class="columnHide">${t('requests')}</th><th class="columnHide">${t('tokens')}</th><th class="columnHide">${t('hitRate')}</th><th class="columnHide">${t('latency')}</th><th>${t('actions')}</th></tr></thead><tbody>${entries.map(([id,p],i)=>{
  const s=state.stats[id],key=state.keys[id]
  const enabled=p.Enabled?(p.Models||[]).filter(m=>m.Enabled).length:0
- return `<tr><td><div class="name"><span class="avatar a${i%4}">${esc((p.Name||id)[0].toUpperCase())}</span><div>${esc(p.Name||id)}<small>${esc(id)}</small></div></div></td><td>${!p.Enabled?pill('未启用'):key==='missing'?pill('缺少密钥','warn'):pill('已启用','dot ok')}</td><td class="columnHide">${enabled} / ${(p.Models||[]).length}</td><td class="columnHide">${num(s?.requests)}</td><td class="columnHide">${tokenTotal(s)}</td><td class="columnHide">${hitRate(s)}</td><td class="columnHide">${s?.requests>s?.inflight?s.last_ms+' ms':'—'}</td><td>${button('edit','配置','pencil','plain link',id)}</td></tr>`
+ return `<tr><td><div class="name"><span class="avatar a${i%4}">${esc((p.Name||id)[0].toUpperCase())}</span><div>${esc(p.Name||id)}<small>${esc(id)}</small></div></div></td><td>${!p.Enabled?pill(t('disabled')):key==='missing'?pill(t('missingKey'),'warn'):pill(t('enabled'),'dot ok')}</td><td class="columnHide">${enabled} / ${(p.Models||[]).length}</td><td class="columnHide">${num(s?.requests)}</td><td class="columnHide">${tokenTotal(s)}</td><td class="columnHide">${hitRate(s)}</td><td class="columnHide">${s?.requests>s?.inflight?s.last_ms+' ms':'—'}</td><td>${button('edit',t('configure'),'pencil','plain link',id)}</td></tr>`
  }).join('')}</tbody></table></div>`
 }
 function speeds(m){
@@ -98,7 +138,7 @@ function speeds(m){
 const isVisible=slug=>state.hidden?.[slug]!==true
 function catalogRows(){
  const rows=(state.native.official||[]).filter(m=>m.visibility==='list').map(m=>({
-   name:m.display_name||m.slug,slug:m.slug,source:'官方订阅',
+   name:m.display_name||m.slug,slug:m.slug,source:t('official'),
    modes:[...(m.supported_reasoning_levels||[]).map(x=>x.effort),...speeds(m)].join(' · ')
  }))
  for(const [id,p] of Object.entries(state.providers||{})){
@@ -118,34 +158,34 @@ function catalogRows(){
 }
 function models(rows,shown){
  const n=state.native
- const hint=state.issue||(!n.active?'设置在原生接入后生效，官方直连不受影响。':n.pending?'请更新统一目录并重启 Codex，使更改生效。':'设置与统一目录一致。')
+ const hint=problem(state.issue)||(!n.active?t('catalogInactive'):n.pending?t('catalogPending'):t('catalogCurrent'))
  return `<div class="panel">
- <div class="line panelHead"><div><h2>在 Codex 中显示 · ${shown} / ${rows.length}</h2>
- <p class="sub">${esc(hint)}</p></div><div class="chips catalogTools"><input id="filter" type="search" placeholder="搜索模型名称、ID 或供应商" aria-label="搜索模型">
- ${rows.length>1||state.customOrder?button('sort','调整排序','sort'):''}</div></div>
- <div class="tableWrap"><table class="catalog"><thead><tr><th>名称 / 模型 ID</th><th>来源</th><th class="columnHide">推理与速度</th><th>显示</th><th>配置</th></tr></thead>
+ <div class="line panelHead"><div><h2>${t('visibleInCodex')} · ${shown} / ${rows.length}</h2>
+ <p class="sub">${esc(hint)}</p></div><div class="chips catalogTools"><input id="filter" type="search" placeholder="${t('searchHint')}" aria-label="${t('search')}">
+ ${rows.length>1||state.customOrder?button('sort',t('reorder'),'sort'):''}</div></div>
+ <div class="tableWrap"><table class="catalog"><thead><tr><th>${t('modelName')}</th><th>${t('source')}</th><th class="columnHide">${t('reasoningSpeed')}</th><th>${t('show')}</th><th>${t('configure')}</th></tr></thead>
  <tbody>${rows.map(({name,slug,source,modes,id,linked})=>`<tr>
  <td><div class="name"><div>${esc(name)}<small class="mono">${esc(slug)}</small></div></div></td>
- <td>${pill(source,id?'':'ok')}</td><td class="columnHide"><small>${esc(modes||'上游默认')}</small></td>
- <td><button type="button" role="switch" class="modelSwitch" data-action="visibility" data-id="${esc(slug)}" aria-label="在 Codex 中显示 ${esc(slug)}" aria-checked="${isVisible(slug)}"></button></td>
- <td>${linked?button('nav','订阅','','plain link','accounts'):id?button('edit','编辑','','plain link',id):'<small>原生</small>'}</td></tr>`).join('')}</tbody></table></div>
- <div id="empty" class="empty" ${rows.length?'hidden':''}>没有匹配的模型</div></div>`
+ <td>${pill(source,id?'':'ok')}</td><td class="columnHide"><small>${esc(modes||t('upstreamDefault'))}</small></td>
+ <td><button type="button" role="switch" class="modelSwitch" data-action="visibility" data-id="${esc(slug)}" aria-label="${t('showModel',esc(slug))}" aria-checked="${isVisible(slug)}"></button></td>
+ <td>${linked?button('nav',t('subscription'),'','plain link','accounts'):id?button('edit',t('edit'),'','plain link',id):`<small>${t('native')}</small>`}</td></tr>`).join('')}</tbody></table></div>
+ <div id="empty" class="empty" ${rows.length?'hidden':''}>${t('noModels')}</div></div>`
 }
 function sortModels(){
  const rows=catalogRows().filter(row=>isVisible(row.slug))
- const hint=rows.length>1?'拖动模型或使用上下箭头调整顺序。手动排序会保留隐藏模型的位置。':'请在模型目录中开启至少两个模型的显示开关，再调整顺序。'
- editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">调整模型排序</h2>
- <button type="button" data-action="close" class="icon" aria-label="关闭">${icon('close')}</button></div>
+ const hint=rows.length>1?t('orderHint'):t('orderTooFew')
+ editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">${t('orderTitle')}</h2>
+ <button type="button" data-action="close" class="icon" aria-label="${t('close')}">${icon('close')}</button></div>
  <div class="panelBody"><p class="sub">${hint}</p>
  <ol id="orderList">${rows.map(({slug,name,source})=>`<li draggable="true" data-id="${esc(slug)}">
  <span class="grip">${icon('grip',20)}</span>
  <div class="orderName">${esc(name)}<small class="mono">${esc(slug)}</small></div>
  ${pill(source)}
- <button type="button" class="plain" data-step="-1" aria-label="上移 ${esc(slug)}">${icon('up',20)}</button>
- <button type="button" class="plain" data-step="1" aria-label="下移 ${esc(slug)}">${icon('down',20)}</button>
+ <button type="button" class="plain" data-step="-1" aria-label="${t('up',esc(slug))}">${icon('up',20)}</button>
+ <button type="button" class="plain" data-step="1" aria-label="${t('down',esc(slug))}">${icon('down',20)}</button>
  </li>`).join('')}</ol></div>
- <div class="formFoot"><button type="button" class="plain link" id="defaultOrder">恢复默认</button><span role="alert" id="feedback"></span>
- ${button('close','取消')}${button('saveOrder','保存排序','','primary')}</div>`
+ <div class="formFoot"><button type="button" class="plain link" id="defaultOrder">${t('resetOrder')}</button><span role="alert" id="feedback"></span>
+ ${button('close',t('cancel'))}${button('saveOrder',t('saveOrder'),'','primary')}</div>`
  const list=$('#orderList'),save=$('[data-action=saveOrder]'),reset=$('#defaultOrder')
  const items=new Map(Array.from(list.children,li=>[li.dataset.id,li]))
  function update(useDefault){
@@ -212,53 +252,53 @@ function capabilities(entries){
  const models=(entries||[]).filter(m=>m.visibility==='list')
  if(!models.length)return ''
  const count=(k,tier)=>models.filter(m=>tier?speeds(m).includes(k):(m.supported_reasoning_levels||[]).some(e=>e.effort===k)).length
- const levels=[['Ultra','ultra',false],['Fast','Fast',true],['持续模式','persistent',false]]
- const tags=levels.map(([name,key,tier])=>{const n=count(key,tier);return pill(name+' · '+(n?n+' 个模型':'未列出'),n?'ok':'')})
- return '<section class="panel panelBody"><h2>官方目录中的模式</h2><div class="chips spacer">'+tags.join('')+'</div><p class="sub spacer">Ultra 控制推理和任务委派，Fast 是速度档位。这里显示缓存中的声明，实际可用性由账号、客户端与服务端决定。</p></section>'
+ const levels=[['Ultra','ultra',false],['Fast','Fast',true],[t('persistent'),'persistent',false]]
+ const tags=levels.map(([name,key,tier])=>{const n=count(key,tier);return pill(name+' · '+(n?t('modelCount',n):t('notListed')),n?'ok':'')})
+ return `<section class="panel panelBody"><h2>${t('modes')}</h2><div class="chips spacer">`+tags.join('')+`</div><p class="sub spacer">${t('modesHint')}</p></section>`
 }
 function render(){
  const n=state.native,ps=Object.values(state.providers||{})
  const rows=catalogRows()
  const shown=rows.filter(r=>isVisible(r.slug)),third=shown.filter(r=>r.id).length,linked=shown.filter(r=>r.linked).length,official=shown.length-third-linked
- const headline={home:'网关概览',accounts:'订阅账号',server:'供应商管理',cube:'模型目录',link:'原生接入'}[view]
- $('nav').innerHTML=Object.entries(pages).map(([k,v])=>`<button class="tab" data-action="nav" data-id="${k}" ${view===k?'aria-current="page"':''}>${icon(k)}${v}</button>`).join('')
- $('#status').textContent='运行中'
+ const headline={home:t('overview'),accounts:t('accounts'),server:t('manageProviders'),cube:t('modelCatalog'),link:t('nativeIntegration')}[view]
+ $('nav').innerHTML=Object.entries(pages).map(([k,v])=>`<button class="tab" data-action="nav" data-id="${k}" ${view===k?'aria-current="page"':''}>${icon(k)}${t(v)}</button>`).join('')
+ $('#status').textContent=t('running')
  $('footer').hidden=false
  const mins=Math.floor((Date.now()-Date.parse(state.started))/60000)
- $('#info').textContent='codex-go '+state.version+'   ·   '+state.address+'   ·   已运行 '+(mins>0?mins+' 分钟':'不足 1 分钟')
+ $('#info').textContent='codex-go '+state.version+'   ·   '+state.address+'   ·   '+t('uptime',mins>0?t('minutes',mins):t('justStarted'))
  usagePage.close()
  if(view!=='accounts')accountPage.close()
- document.title=view==='chart'?'用量统计 · codex-go':'codex-go · 本地管理台'
+ document.title=view==='chart'?t('usageTitle')+' · codex-go':t('dashboard')
  if(view==='chart'){usagePage.open();return}
- let html=`<div class="line title"><div><h1>${headline}</h1><div class="sub">${{home:'本机服务  ·  数据更新于 '+updated,accounts:'关联账号登录一次即可使用模型和查询额度。模型推理优先使用 WebSocket。',server:'仅在你点击测试或获取模型时访问供应商。',cube:'开关自动保存。隐藏模型后，仍可通过模型 ID 调用。',link:'保留内置 openai 供应商，在原生客户端加载合并后的目录。'}[view]}</div></div><div class="chips">${button('refresh','刷新','refresh')}${view==='server'?button('add','添加供应商','plus','primary'):view==='cube'?button('nav','前往原生接入','arrow',n.pending?'primary':'','link'):''}</div></div>`
+ let html=`<div class="line title"><div><h1>${headline}</h1><div class="sub">${{home:t('overviewHint',updated.toLocaleTimeString(locale(),{hour12:false})),accounts:t('accountsHint'),server:t('providersHint'),cube:t('modelsHint'),link:t('integrationHint')}[view]}</div></div><div class="chips">${button('refresh',t('refresh'),'refresh')}${view==='server'?button('add',t('addProvider'),'plus','primary'):view==='cube'?button('nav',t('goIntegration'),'arrow',n.pending?'primary':'','link'):''}</div></div>`
  if(view==='accounts')html+=accountPage.render()
  if(view==='home'){
  const hasExtraModels=rows.some(r=>r.id||r.linked)
- html+=`<section class="hero">${diagram()}<div class="kicker">原生模型列表　/　${n.active?'已接入':'尚未接入'}</div><h2>${n.active?'统一目录已配置':hasExtraModels?'把模型加入原生选择器':'只用官方模型也能接入'}</h2><p class="sub">${n.active?'已接入的模型请求都经过本机网关。请保持服务运行。':'启用前请检查配置变更。启用后官方推理请求也会经过本机。'}</p>
- <div class="heroActions">${button('nav',n.active?'管理接入':'预览原生接入','arrow','primary','link')}${!hasExtraModels?button('nav','关联订阅账号','accounts','','accounts'):''}</div></section>`
- const requests=(name,s)=>[name+'请求 · 72h',num(s.requests),'activity',num(s.inflight)+' 处理中 · '+num(s.errors)+' 错误']
- const metrics=[['目录可见模型',shown.length,'cube',official+' 原生 · '+linked+' 关联 · '+third+' 第三方'],['已启用供应商',ps.filter(p=>p.Enabled).length,'server','共 '+ps.length+' 个第三方供应商'],requests('原生订阅',state.subscription),requests('第三方',state.third_party)]
+ html+=`<section class="hero">${diagram()}<div class="kicker">${t('picker')}　/　${n.active?t('integrated'):t('notYet')}</div><h2>${n.active?t('ready'):hasExtraModels?t('addModels'):t('officialOnly')}</h2><p class="sub">${n.active?t('keepRunning'):t('previewFirst')}</p>
+ <div class="heroActions">${button('nav',n.active?t('manageIntegration'):t('previewIntegration'),'arrow','primary','link')}${!hasExtraModels?button('nav',t('linkSubscription'),'accounts','','accounts'):''}</div></section>`
+ const requests=(name,s)=>[name,num(s.requests),'activity',t('requestStatus',num(s.inflight),num(s.errors))]
+ const metrics=[[t('visible'),shown.length,'cube',t('visibleCounts',official,linked,third)],[t('enabledProviders'),ps.filter(p=>p.Enabled).length,'server',t('providerCount',ps.length)],requests(t('primaryRequests'),state.subscription),requests(t('thirdRequests'),state.third_party)]
  html+=`<section class="stats">${metrics.map(([k,v,i,note])=>`<div class="stat"><div class="line">${k}${icon(i,18)}</div><b>${v}</b><small>${note}</small></div>`).join('')}</section>`
- html+=`<section class="panel panelBody line"><div><h2>跟随系统启动</h2>
- <p class="sub" id="startupHint">${esc(state.autostartIssue||'登录系统时后台启动网关，不打开浏览器。')}</p></div>
- <button type="button" role="switch" class="modelSwitch" data-action="autostart" aria-label="跟随系统启动" aria-describedby="startupHint" aria-checked="${state.autostart}" ${state.autostartIssue?'disabled':''}></button></section>`
- if(state.storage_error)html+='<p class="notice warn">本机用量文件读写异常，统计可能不完整。</p>'
+ html+=`<section class="panel panelBody line"><div><h2>${t('autostart')}</h2>
+ <p class="sub" id="startupHint">${esc(problem(state.autostartIssue)||t('autostartHint'))}</p></div>
+ <button type="button" role="switch" class="modelSwitch" data-action="autostart" aria-label="${t('autostart')}" aria-describedby="startupHint" aria-checked="${state.autostart}" ${state.autostartIssue?'disabled':''}></button></section>`
+ if(state.storage_error)html+=`<p class="notice warn">${t('storageError')}</p>`
  }
  if(view==='home'||view==='server'){
- html+=`<section class="panel"><div class="line panelHead"><h2>第三方供应商</h2>${view==='home'?button('add','添加供应商','plus','plain link'):button('reload','重新载入配置','refresh','plain link')}</div>${ps.length?'<div class="supplierNote sub">请求数、Token 和缓存命中率按近 72 小时统计。</div>':''}${suppliers()}</section>`
+ html+=`<section class="panel"><div class="line panelHead"><h2>${t('thirdParty')}</h2>${view==='home'?button('add',t('addProvider'),'plus','plain link'):button('reload',t('reload'),'refresh','plain link')}</div>${ps.length?`<div class="supplierNote sub">${t('providerStats')}</div>`:''}${suppliers()}</section>`
  }
  if(view==='cube'){
    const hidden=rows.filter(r=>!isVisible(r.slug))
    html+=models(shown.concat(hidden),shown.length)
  }
  if(view==='link'){
- html+=`<section class="panel"><div class="line panelHead"><h2>Codex CLI 与桌面客户端</h2>${pill(n.active?'已接入':'未接入',n.active?'dot ok':'')}</div><div class="box"><div class="notice warn">实验性接入。官方推理也会经过本机，只向官方端点转发原生认证。切换账号或供应商可能传输完整对话和代码，并使用所选账号的订阅或积分。网关离线时，请运行 codex-go start。${restoreHint}</div>
- <p class="spacer">统一目录将显示 ${official} 个原生模型、${linked} 个关联订阅模型和 ${third} 个第三方模型。隐藏的模型仍可按 ID 调用。</p>
- ${n.pending?'<div class="notice warn spacer">当前目录与预览不同。更新会先备份现有目录，完成后请重启原生客户端。</div>':''}
- <p class="sub spacer">配置文件　${esc(n.config)}</p><pre>${esc(n.preview)}</pre>
- <p class="sub">首次接入会备份原配置。保存后完全退出再打开原生客户端。子代理、Computer Use 和高阶模式的在线可用性仍需按账号验证。</p>
- ${state.issue?`<div class="notice warn spacer">${esc(state.issue)}</div>`:''}
- <div class="chips spacer">${!state.issue?button('integrate',n.active?'更新统一目录':'备份并接入','link','primary'):''}${n.active?button('restore','恢复官方直连','','danger'):''}</div></div></section>
+ html+=`<section class="panel"><div class="line panelHead"><h2>${t('clients')}</h2>${pill(n.active?t('integrated'):t('notIntegrated'),n.active?'dot ok':'')}</div><div class="box"><div class="notice warn">${t('integrationWarning')}${t('restoreHint')}</div>
+ <p class="spacer">${t('previewCounts',official,linked,third)}</p>
+ ${n.pending?`<div class="notice warn spacer">${t('previewDiffers')}</div>`:''}
+ <p class="sub spacer">${t('configFile')}　${esc(n.config)}</p><pre>${esc(n.preview.replace('/native/<本机随机路径>/v1','/native/<'+t('randomPath')+'>/v1'))}</pre>
+ <p class="sub">${t('backupHint')}</p>
+ ${state.issue?`<div class="notice warn spacer">${esc(problem(state.issue))}</div>`:''}
+ <div class="chips spacer">${!state.issue?button('integrate',n.active?t('updateCatalog'):t('integrate'),'link','primary'):''}${n.active?button('restore',t('restore'),'','danger'):''}</div></div></section>
  ${capabilities(n.official)}`
  }
  $('#page').innerHTML=html
@@ -275,18 +315,18 @@ const field=(name,title,value='',extra='')=>`<label>${title}<input name="${name}
 const check=(name,title,on)=>`<label class="check"><input type="checkbox" name="${name}" ${on?'checked':''}>${title}</label>`
 function windowHint(id){
  const value=state.native.presets?.[id]?.context_window
- return value>0?'同名模型 '+num(value):'默认 '+num(state.defaultWindow)
+ return value>0?t('matchedWindow',num(value)):t('defaultWindow',num(state.defaultWindow))
 }
 function row(m={}){
- return `<div class="row"><input name="active" type="checkbox" aria-label="启用此模型" ${m.Enabled!==false?'checked':''}>
- ${field('id','',m.ID,'aria-label="上游模型 ID" placeholder="上游模型 ID" required')}
- ${field('alias','',m.Alias,'aria-label="模型别名" placeholder="别名（可选）"')}
- <button type="button" class="icon danger" aria-label="删除模型" data-action="remove">${icon('trash')}</button>
- <details><summary>${esc(m.DisplayName||'显示名称与模型能力')}</summary><div class="fields">
- ${field('name','显示名称',m.DisplayName)}${field('window','上下文窗口（token）',m.Window||'','type="number" min="0" placeholder="'+windowHint(m.ID)+'"')}
- ${field('efforts','推理级别，用逗号分隔',(m.Efforts||[]).join(', '),'placeholder="low, medium, high"')}${field('default','默认推理级别',m.Default)}
- ${field('priority','默认排序（小值靠前）',m.Priority||0,'type="number" min="0"')}
- <div class="chips">${check('image','图片输入',m.Image)}${check('audio','音频输入',m.Audio)}${check('summary','推理摘要',m.Summary)}</div>
+ return `<div class="row"><input name="active" type="checkbox" aria-label="${t('enableModel')}" ${m.Enabled!==false?'checked':''}>
+ ${field('id','',m.ID,`aria-label="${t('upstreamID')}" placeholder="${t('upstreamID')}" required`)}
+ ${field('alias','',m.Alias,`aria-label="${t('alias')}" placeholder="${t('aliasHint')}"`)}
+ <button type="button" class="icon danger" aria-label="${t('removeModel')}" data-action="remove">${icon('trash')}</button>
+ <details><summary>${esc(m.DisplayName||t('modelDetails'))}</summary><div class="fields">
+ ${field('name',t('displayName'),m.DisplayName)}${field('window',t('contextWindow'),m.Window||'','type="number" min="0" placeholder="'+windowHint(m.ID)+'"')}
+ ${field('efforts',t('efforts'),(m.Efforts||[]).join(', '),'placeholder="low, medium, high"')}${field('default',t('defaultEffort'),m.Default)}
+ ${field('priority',t('priority'),m.Priority||0,'type="number" min="0"')}
+ <div class="chips">${check('image',t('image'),m.Image)}${check('audio',t('audio'),m.Audio)}${check('summary',t('summary'),m.Summary)}</div>
  </div></details></div>`
 }
 let existing=''
@@ -295,27 +335,27 @@ function edit(id=''){
  const p=state.providers?.[id]||{Enabled:true}
  const stored=state.keys[id]==='encrypted'
  const env=!stored&&p.KeyEnv&&state.keys[id]==='env'
- editor.innerHTML=`<form id="form" autocomplete="off"><div class="dialogHead"><h2 id="editor-title">${id?'配置 '+esc(p.Name):'添加供应商'}</h2><button type="button" data-action="close" class="icon" aria-label="关闭">${icon('close')}</button></div>
+ editor.innerHTML=`<form id="form" autocomplete="off"><div class="dialogHead"><h2 id="editor-title">${id?t('configureProvider',esc(p.Name)):t('addProvider')}</h2><button type="button" data-action="close" class="icon" aria-label="${t('close')}">${icon('close')}</button></div>
  <div class="panelBody"><div class="fields">
- ${field('providerName','供应商名称',p.Name,'placeholder="如 我的服务" required')}
- ${field('providerID','供应商 ID',id,'placeholder="如 my-service" required pattern="[a-z][a-z0-9_\\-]{0,62}" '+(id?'disabled':''))}
- <div class="wide">${field('url','API 地址',p.BaseURL,'type="url" placeholder="https://example.com/v1" required')}</div>
- <label>认证方式<select name="mode"><option value="protected">本机加密保存</option><option value="env" ${env?'selected':''}>环境变量</option></select></label>
- <div id="secret">${field('key','API Key','','type="password" autocomplete="new-password" placeholder="'+(stored?'留空保留现有密钥':'输入供应商密钥')+'"')}</div>
- <div id="env">${field('variable','环境变量名',p.KeyEnv,'placeholder="PROVIDER_API_KEY"')}</div>
- <div class="wide chips">${check('enabled','启用供应商',p.Enabled)}${check('private','允许内网',p.AllowPrivate)}${check('http','允许明文 HTTP',p.AllowHTTP)}${check('loop','允许本机上游',p.AllowLoopback)}</div></div>
- <div class="notice warn" id="httpWarn" hidden>明文 HTTP 会暴露密钥和会话内容，仅限受信网络。</div>
- <div class="line section"><h3>模型与别名</h3><div class="chips">${button('test','测试连接','activity')}${button('discover','获取模型','download')}${button('row','手动添加','plus')}</div></div>
- <p class="sub">测试和获取只请求该地址的 /models。勾选要启用的模型，别名中不能有斜杠。</p>
+ ${field('providerName',t('providerName'),p.Name,`placeholder="${t('providerExample')}" required`)}
+ ${field('providerID',t('providerID'),id,`placeholder="${t('idExample')}" required pattern="[a-z][a-z0-9_\\-]{0,62}" `+(id?'disabled':''))}
+ <div class="wide">${field('url',t('apiURL'),p.BaseURL,'type="url" placeholder="https://example.com/v1" required')}</div>
+ <label>${t('auth')}<select name="mode"><option value="protected">${t('encrypted')}</option><option value="env" ${env?'selected':''}>${t('environment')}</option></select></label>
+ <div id="secret">${field('key','API Key','','type="password" autocomplete="new-password" placeholder="'+(stored?t('keepKey'):t('keyHint'))+'"')}</div>
+ <div id="env">${field('variable',t('envName'),p.KeyEnv,'placeholder="PROVIDER_API_KEY"')}</div>
+ <div class="wide chips">${check('enabled',t('enableProvider'),p.Enabled)}${check('private',t('allowPrivate'),p.AllowPrivate)}${check('http',t('allowHTTP'),p.AllowHTTP)}${check('loop',t('allowLocal'),p.AllowLoopback)}</div></div>
+ <div class="notice warn" id="httpWarn" hidden>${t('httpWarning')}</div>
+ <div class="line section"><h3>${t('aliases')}</h3><div class="chips">${button('test',t('test'),'activity')}${button('discover',t('fetch'),'download')}${button('row',t('manual'),'plus')}</div></div>
+ <p class="sub">${t('probeHint')}</p>
  <div id="probe" role="status"></div>
  <div id="discovery" hidden>
- <div class="line selectionBar"><span id="selectionCount" role="status"></span>${button('import','加入所选模型','plus','primary')}</div>
- <div id="discovered" role="group" aria-label="可选模型"></div>
+ <div class="line selectionBar"><span id="selectionCount" role="status"></span>${button('import',t('importModels'),'plus','primary')}</div>
+ <div id="discovered" role="group" aria-label="${t('availableModels')}"></div>
  </div>
  <div id="rows">${(p.Models||[]).map(row).join('')}</div>
- <p class="sub">窗口留空或填 0 时，统一目录按上游模型 ID 使用同名官方模型的默认窗口，未匹配时采用 ${num(state.defaultWindow)} token。若供应商限制更低，请手动填写实际值，以便 Codex 及时压缩。</p>
- <p class="sub spacer">启用后，供应商可能收到历史消息、代码和工具结果。保存会备份并重新生成网关 TOML，原注释保留在备份中。</p></div>
- <div class="formFoot">${id?button('delete','删除','','plain danger'):''}<span role="alert" id="feedback"></span>${button('close','取消')}<button class="primary" type="submit">保存配置</button></div></form>`
+ <p class="sub">${t('windowHint',num(state.defaultWindow))}</p>
+ <p class="sub spacer">${t('saveHint')}</p></div>
+ <div class="formFoot">${id?button('delete',t('delete'),'','plain danger'):''}<span role="alert" id="feedback"></span>${button('close',t('cancel'))}<button class="primary" type="submit">${t('saveConfig')}</button></div></form>`
  const f=$('#form').elements
  function toggle(){
  $('#secret').hidden=f.mode.value==='env'
@@ -334,7 +374,7 @@ editor.onclose=()=>{editor.replaceChildren()}
 function updateSelection(){
  const total=$('#discovered').childElementCount
  const count=$$('#discovered input:checked').length
- $('#selectionCount').textContent='共 '+total+' 个模型 · 已选 '+count+' 个'
+ $('#selectionCount').textContent=t('selection',total,count)
  $('#discovery [data-action=import]').disabled=count===0
 }
 function payload(){
@@ -348,22 +388,24 @@ function payload(){
  })
  const env=f.mode.value==='env'
  const id=f.providerID.value.trim()
- if(!existing&&Object.hasOwn(state.providers||{},id))throw Error('该供应商 ID 已存在，请使用其他 ID')
- if(!f.providerID.reportValidity()||!f.providerName.reportValidity()||!f.url.reportValidity())throw Error('请填写有效的名称、ID 与 API 地址')
+ if(!existing&&Object.hasOwn(state.providers||{},id))throw Error(t('duplicateProvider'))
+ if(!f.providerID.reportValidity()||!f.providerName.reportValidity()||!f.url.reportValidity())throw Error(t('invalidForm'))
  return {ID:id,Key:env?'':f.key.value.trim(),UseStored:!env&&existing!==''&&state.keys[id]==='encrypted',Revision:state.revision,
  Provider:{Name:f.providerName.value.trim(),BaseURL:f.url.value.trim(),Type:'openai-responses',KeyEnv:env?f.variable.value.trim():'',
  Enabled:f.enabled.checked,AllowPrivate:f.private.checked,AllowLoopback:f.loop.checked,AllowHTTP:f.http.checked,Models:models}}
 }
 function load(data){
- state=data;updated=new Date().toLocaleTimeString('zh-CN',{hour12:false});render()
+ $('#language').disabled=false
+ state=data;updated=new Date();render()
 }
 function offline(message){
  usagePage.close()
  accountPage.close()
  state=null
+ $('#language').disabled=true
  $('#update').hidden=true
- $('nav').replaceChildren();$('footer').hidden=true;$('#status').textContent='未连接'
- $('#page').innerHTML=`<section class="panel panelBody"><h2>${esc(message)}</h2><p class="sub spacer">${reopenHint}${restoreHint}</p></section>`
+ $('nav').replaceChildren();$('footer').hidden=true;$('#status').textContent=t('offline')
+ $('#page').innerHTML=`<section class="panel panelBody"><h2>${esc(message)}</h2><p class="sub spacer">${t('reopen')} ${t('restoreHint')}</p></section>`
 }
 async function act(action,id='',el=null){
  if(action==='yes'||action==='cancel'){confirmBox.close(action);return}
@@ -392,20 +434,20 @@ async function act(action,id='',el=null){
  if(!ids.has(item.value))$('#rows').insertAdjacentHTML('beforeend',row({ID:item.value,Alias:item.value.includes('/')?item.value.replaceAll('/','-'):''}))
  else for(const e of $$('#rows [name=id]'))if(e.value===item.value)e.closest('.row').querySelector('[name=active]').checked=true
  }
- $('#discovery').hidden=true;$('#probe').textContent='已加入 '+selected.length+' 个模型，请保存配置。';return
+ $('#discovery').hidden=true;$('#probe').textContent=t('imported',selected.length);return
  }
  if($('#feedback'))$('#feedback').textContent=''
  activity=true
  const old=el?.innerHTML
- if(el&&el.getAttribute('role')!=='switch'){el.disabled=true;el.textContent='处理中…'}
+ if(el&&el.getAttribute('role')!=='switch'){el.disabled=true;el.textContent=t('working')}
  try{
  let data
  switch(action){
  case 'test':case 'discover':{
  const p=payload()
- $('#probe').textContent='正在连接…';$('#discovery').hidden=true
+ $('#probe').textContent=t('testing');$('#discovery').hidden=true
  const result=await api(action,p)
- $('#probe').textContent=action==='test'?'连接成功，模型列表接口已响应。':''
+ $('#probe').textContent=action==='test'?t('testOK'):''
  if(action==='discover'){
  $('#discovered').innerHTML=result.models.map(x=>`<label class="check"><input type="checkbox" value="${esc(x)}">${esc(x)}</label>`).join('')
  updateSelection()
@@ -442,35 +484,35 @@ async function act(action,id='',el=null){
    focus.focus({preventScroll:true})
    focus.scrollIntoView({block:'nearest',inline:'nearest'})
  }
- toast(data.native.pending?'已保存，请更新统一目录并重启 Codex':'目录设置已保存')
+ toast(data.native.pending?t('orderPending'):t('orderSaved'))
  return
  }
  case 'save':
  data=await api('save',payload());editor.close()
- toast(data.native.active?'配置已保存，请到原生接入更新统一目录':'配置已保存并生效');break
+ toast(data.native.active?t('configPending'):t('configSaved'));break
  case 'delete':
- if(!await ask('删除供应商','此操作会移除该供应商、已保存密钥及其全部模型。','删除'))return
- data=await api('delete',{ID:existing,Revision:state.revision});editor.close();toast('供应商已删除');break
+ if(!await ask(t('deleteProvider'),t('deleteWarning'),t('delete')))return
+ data=await api('delete',{ID:existing,Revision:state.revision});editor.close();toast(t('deleted'));break
  case 'integrate':
- if(!await ask('确认更新原生配置','官方请求会经过本机网关。切换到关联账号或第三方会发送可回放的历史消息，并可能消耗积分或产生费用。使用原生接入时请保持网关运行。是否继续？','确认接入'))return
+ if(!await ask(t('confirmIntegration'),t('confirmWarning'),t('confirmConnect')))return
  data=await api('integrate',{Confirm:true,Revision:state.native.revision,GatewayRevision:state.revision})
- toast('目录已更新，请完全退出并重新打开原生客户端');break
+ toast(t('integratedToast'));break
  case 'restore':
- if(!await ask('恢复官方直连','仅移除 codex-go 接入区块。请先在客户端选回官方模型，恢复后重启客户端。','恢复直连'))return
- data=await api('restore',{Confirm:true});toast('已恢复，请重启原生客户端');break
+ if(!await ask(t('restore'),t('restoreWarning'),t('confirmRestore')))return
+ data=await api('restore',{Confirm:true});toast(t('restored'));break
  case 'autostart':{
  const enable=!state.autostart
- if(!await ask(enable?'开启跟随系统启动？':'关闭跟随系统启动？',enable?'将当前程序和配置目录加入本用户的登录启动项。下次登录后自动运行网关，不打开浏览器，也不会改变原生接入设置。':'将移除本用户的登录启动项。当前网关会继续运行，下次登录后需手动启动。',enable?'确认开启':'确认关闭'))return
+ if(!await ask(enable?t('startOn'):t('startOff'),enable?t('startOnHint'):t('startOffHint'),enable?t('enable'):t('disable')))return
  data=await api('autostart',{Enabled:enable,Confirm:true})
  load(data)
  $('[data-action=autostart]')?.focus({preventScroll:true})
- toast(data.autostartIssue||(data.autostart?'已开启跟随系统启动':'已关闭跟随系统启动'))
+ toast(problem(data.autostartIssue)||(data.autostart?t('startedOn'):t('startedOff')))
  return
  }
  case 'stop':
- if(!await ask('停止本机网关','正在进行的请求可能中断。若已启用原生接入，Codex 将暂时无法通过网关访问模型。所有配置都会保留，重启网关后即可继续使用。','确认停止'))return
- await api('stop',{Confirm:true});sessionStorage.removeItem('session');offline('网关已停止');return
- case 'reload':data=await api('reload');toast('已重新读取网关配置');break
+ if(!await ask(t('stopTitle'),t('stopWarning'),t('confirmStop')))return
+ await api('stop',{Confirm:true});sessionStorage.removeItem('session');offline(t('stopped'));return
+ case 'reload':data=await api('reload');toast(t('reloaded'));break
  case 'refresh':data=await api('state');break
  default:return
  }

@@ -31,6 +31,7 @@ models_cache.json
 codex-go-catalog.json
 .web-instance
 .web-instance.lock
+.ui-language
 .catalog-*
 .codex-go-*
 .env
