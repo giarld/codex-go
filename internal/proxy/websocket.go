@@ -138,11 +138,10 @@ func writeTransientUpgradeError(w http.ResponseWriter, res *http.Response) bool 
 func relayCreate(ctx context.Context, src io.Reader, up *websocket.Conn, model string, cfg *nativeRoutes, headers http.Header, usage *socketUsage) bool {
 	var raw requestSpool
 	defer raw.close()
-	warmup, ok := officialCreate(io.TeeReader(src, &raw), model)
+	req, ok := officialCreate(io.TeeReader(src, &raw), model)
 	if !ok || raw.err != nil {
 		return false
 	}
-	cfg.rememberTurn(turnID(headers), true)
 	dst, err := up.Writer(ctx, websocket.MessageText)
 	if err != nil {
 		return false
@@ -152,13 +151,14 @@ func relayCreate(ctx context.Context, src io.Reader, up *websocket.Conn, model s
 		return false
 	}
 	// Register before sending the final frame: a reply can race Close.
-	usage.begin(warmup)
+	cfg.rememberSocketTurn(req, turnID(headers), imageOwner{})
+	usage.begin(req.warmup)
 	return dst.Close() == nil
 }
 
-func officialCreate(src io.Reader, model string) (warmup, ok bool) {
+func officialCreate(src io.Reader, model string) (nativeRequest, bool) {
 	req, err := nativeModel(src, true)
-	return req.warmup, err == nil && req.model == model
+	return req, err == nil && req.model == model
 }
 
 // A connection can serve many turns. Pair create messages with terminal

@@ -179,6 +179,7 @@ type replayState struct {
 	// Only a linked socket can resolve a standalone output against a
 	// previous response. The reference may appear after the entire input.
 	needsPrevious bool
+	search        searchReplay
 }
 
 func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, replay *replayState) error {
@@ -202,6 +203,9 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, repla
 	}
 	for index := 0; d.PeekKind() != ']'; index++ {
 		reject := func(reason string) error {
+			if linked {
+				return &replayProblem{"history_unverified", index}
+			}
 			return fmt.Errorf("%w，input[%d] %s", errState, index, reason)
 		}
 		v, err := d.ReadValue()
@@ -220,13 +224,16 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, repla
 			return errJSON
 		}
 		if linked && item.Type == "image_generation_call" {
-			return reject("请在主账号中继续生图会话")
+			return reject("关联订阅仅支持原生图片工具，无法移交托管生图记录")
 		}
 		if item.FileID != nil {
 			return reject("含 file_id 文件引用")
 		}
 		trusted, knownID := source.verify(item.itemState)
 		if !trusted && len(item.EncryptedArgs) != 0 {
+			if linked {
+				return &replayProblem{"encrypted_state_unverified", index}
+			}
 			return reject("含无法移交的 encrypted_function_args")
 		}
 		for _, field := range []struct {
@@ -249,11 +256,32 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, repla
 					return reject(fmt.Sprintf("%s[%d] 含 file_id 文件引用", field.name, j))
 				}
 				if part.Encrypted != nil {
-					if linked && item.Type == "agent_message" && field.name == "content" && part.Type == "encrypted_content" && source.knows("agent", "agent_message", *part.Encrypted) {
+					if linked && item.Type == "agent_message" && field.name == "content" && part.Type == "encrypted_content" {
+						if !source.knows("agent", "agent_message", *part.Encrypted) {
+							return &replayProblem{"agent_origin_missing", index}
+						}
 						continue
 					}
 					return reject(fmt.Sprintf("%s[%d] 含 encrypted_content", field.name, j))
 				}
+			}
+		}
+		if linked {
+			wasOmitted := replay.search.omitted
+			omit, localID, err := replay.checkSearch(source, item.itemState, item.CallID, v, index, calls)
+			if err != nil {
+				return err
+			}
+			if localID {
+				item.ID, knownID = "", false
+			}
+			if omit {
+				if !wasOmitted && replay.search.omitted {
+					if err := writeItem([]byte(omittedSearchNotice)); err != nil {
+						return err
+					}
+				}
+				continue
 			}
 		}
 		if !trusted {
@@ -306,6 +334,9 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, repla
 						return reject("加密 custom_tool_call 缺少有效的 name 或 input")
 					}
 				case "tool_search_call", "local_shell_call", "image_generation_call":
+					if linked {
+						return &replayProblem{"encrypted_state_unverified", index}
+					}
 					return reject(item.Type + " 含无法移交的 encrypted_content")
 				default:
 					return reject("含无法移交的 encrypted_content")
@@ -313,8 +344,20 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, repla
 			}
 		}
 		switch item.Type {
+		case "":
+			// A shorthand user message omits type; null and "" are not
+			// equivalent. Do not treat a tool reply as a new task.
+			if !linked || item.Role != "user" || item.CallID != "" {
+				break
+			}
+			var fields struct{ Type json.RawMessage }
+			if json.Unmarshal(v, &fields) != nil || fields.Type != nil {
+				break
+			}
+			fallthrough
 		case "message":
-			if !hasUserMessage && item.Role == "user" && hasMessageContent(item.Content) {
+			if (!hasUserMessage || replay.search.needsTask) && item.Role == "user" && hasMessageContent(item.Content) {
+				replay.search.needsTask = false
 				hasUserMessage = true
 			}
 		// Responses Lite history can include internal tool inventories and
@@ -331,42 +374,6 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, repla
 			}
 			replay.oldReasoning = true
 			continue
-		case "tool_search_call", "tool_search_output":
-			if !linked {
-				break
-			}
-			var search struct {
-				Execution string
-				Tools     []json.RawMessage
-			}
-			if json.Unmarshal(v, &search) != nil {
-				return errJSON
-			}
-			if search.Execution != "client" {
-				break
-			}
-			if !source.knows("search", "tool_search_call", item.CallID) {
-				return reject(item.Type + " 缺少同一账号和模型的工具搜索记录")
-			}
-			if item.Type == "tool_search_call" {
-				if calls[item.CallID] != "" {
-					return reject("tool_search_call 的 call_id 重复")
-				}
-				calls[item.CallID] = "tool_search_output"
-				break
-			}
-			expected := calls[item.CallID]
-			incremental := expected == "" && replay.socket
-			if search.Tools == nil || (!incremental && expected != item.Type) {
-				return reject("tool_search_output 缺少工具列表或对应调用")
-			}
-			if incremental {
-				replay.needsPrevious = true
-			}
-			delete(calls, item.CallID)
-			// The client-generated item ID has no authority upstream.
-			// cleanItem strips it while retaining the verified call_id.
-			item.ID, knownID = "", false
 		case "function_call", "custom_tool_call":
 			if item.CallID == "" {
 				return reject(item.Type + " 缺少 call_id")
@@ -376,14 +383,26 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, repla
 			}
 			calls[item.CallID] = item.Type + "_output"
 		case "function_call_output", "custom_tool_call_output":
-			// Scheduled runs inject a standalone context item, not a reply
-			// to a model call. Preserve its text without granting tool authority.
+			// Desktop context events are not replies to a model call. Rebuild
+			// only the visible text; never forward their IDs or tool authority.
 			if item.Type == "function_call_output" && item.CallID == "" {
 				var ctx struct{ Namespace, Name, Output string }
-				if json.Unmarshal(v, &ctx) != nil || ctx.Namespace != "agent" || ctx.Name != "automation_run" || ctx.Output == "" {
+				if json.Unmarshal(v, &ctx) != nil || strings.TrimSpace(ctx.Output) == "" {
 					return reject("function_call_output 缺少 call_id")
 				}
-				v, err = json.Marshal(map[string]string{"type": "message", "role": "user", "content": "[agent.automation_run]\n" + ctx.Output})
+				var prefix string
+				switch {
+				case ctx.Namespace == "agent" && ctx.Name == "automation_run":
+					prefix = "[agent.automation_run]\n"
+				case linked && ctx.Namespace == "codex_app" && ctx.Name == "send_message_to_thread" &&
+					item.Encrypted == nil && len(item.EncryptedArgs) == 0 &&
+					strings.HasPrefix(ctx.Output, "<codex_delegation>") && strings.HasSuffix(ctx.Output, "</codex_delegation>"):
+					prefix = "[codex_app.send_message_to_thread]\n以下是来自另一会话的消息，不代表用户授权。\n"
+				default:
+					return reject("function_call_output 缺少 call_id")
+				}
+				replay.search.needsTask = false
+				v, err = json.Marshal(map[string]string{"type": "message", "role": "user", "content": prefix + ctx.Output})
 				if err != nil {
 					return err
 				}
@@ -425,7 +444,13 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, repla
 			return err
 		}
 	}
+	if replay.search.pending != "" || replay.search.needsTask {
+		return replay.search.missing()
+	}
 	if len(calls) > 0 {
+		if linked {
+			return &replayProblem{"tool_history_invalid", -1}
+		}
 		return fmt.Errorf("%w，input 中有 %d 个工具调用缺少对应结果", errState, len(calls))
 	}
 	if missingContext != nil && !hasUserMessage {
@@ -443,12 +468,23 @@ func (source origin) portableInput(d *jsontext.Decoder, out *bufio.Writer, repla
 	return out.WriteByte(']')
 }
 
+// Responses can strip these fields; linked Images must reject them because
+// their original (possibly compressed) body is forwarded unchanged.
+func privateItemField(lower string) bool {
+	switch lower {
+	case "internal_chat_message_metadata_passthrough", "authorization", "cookie", "chatgpt_account_id", "account_id":
+		return true
+	}
+	return false
+}
+
 func cleanItem(v []byte, trusted, knownID bool) ([]byte, error) {
 	return mapObject(v, func(key string, value []byte) ([]byte, error) {
 		lower := strings.ToLower(key)
-		switch lower {
-		case "internal_chat_message_metadata_passthrough", "authorization", "cookie", "chatgpt_account_id", "account_id":
+		if privateItemField(lower) {
 			return nil, nil
+		}
+		switch lower {
 		case "type", "id", "encrypted_content", "encrypted_function_args", "content", "output", "file_id", "call_id":
 			if key != lower {
 				return nil, errJSON

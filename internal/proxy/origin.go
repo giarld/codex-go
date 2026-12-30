@@ -1,8 +1,10 @@
 package proxy
 
 import (
+	"container/list"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"io"
@@ -13,24 +15,28 @@ import (
 	"codex-go/internal/config"
 )
 
-// The sidecar contains only a bounded FIFO of opaque MACs. Losing it must
-// never make the gateway unavailable or make unknown history trusted.
+// Each sidecar is a bounded LRU of opaque MACs, oldest first. Keep the
+// original flat format so existing proofs survive the upgrade.
 const maxOrigins = 8192
 
 type fingerprint [sha256.Size]byte
 
 type originCache struct {
 	write  sync.Mutex
-	saves  sync.WaitGroup
-	mu     sync.RWMutex
+	saves  *sync.WaitGroup
+	mu     sync.Mutex
 	queued bool
 	path   string
-	known  map[fingerprint]bool
-	order  []fingerprint
+	known  map[fingerprint]*list.Element
+	order  list.List
+
+	// Only the root creates partitions. A partition is derived from a
+	// published linked route, never from a client-supplied thread ID.
+	partitions sync.Map // fingerprint -> func() *originCache
 }
 
 func loadOrigins(path string) *originCache {
-	c := &originCache{path: path, known: make(map[fingerprint]bool)}
+	c := &originCache{path: path, known: make(map[fingerprint]*list.Element), saves: new(sync.WaitGroup)}
 	f, err := os.Open(path)
 	if err != nil {
 		return c
@@ -48,17 +54,42 @@ func loadOrigins(path string) *originCache {
 	return c
 }
 
+// Use a separate MAC as a filename, not the origin key, account or model.
+// A busy model must not evict another model's hard-to-replay history.
+func (c *originCache) partition(id fingerprint) *originCache {
+	load, ok := c.partitions.Load(id)
+	if !ok {
+		load, _ = c.partitions.LoadOrStore(id, sync.OnceValue(func() *originCache {
+			child := loadOrigins(c.path + "." + hex.EncodeToString(id[:]))
+			child.saves = c.saves // Gateway.Close waits for all sidecars.
+			return child
+		}))
+	}
+	return load.(func() *originCache)()
+}
+
 func (c *originCache) add(tag fingerprint) bool {
-	if c.known[tag] {
+	if e := c.known[tag]; e != nil {
+		c.order.MoveToBack(e)
 		return false
 	}
-	if len(c.order) == maxOrigins {
-		delete(c.known, c.order[0])
-		c.order = c.order[1:]
+	if len(c.known) == maxOrigins {
+		delete(c.known, c.order.Remove(c.order.Front()).(fingerprint))
 	}
-	c.order = append(c.order, tag)
-	c.known[tag] = true
+	c.known[tag] = c.order.PushBack(tag)
 	return true
+}
+
+// Refresh on a verified hit. Persist recency on the next insert instead of
+// doing disk I/O for every element of a full-history replay.
+func (c *originCache) has(tag fingerprint) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.known[tag]; e != nil {
+		c.order.MoveToBack(e)
+		return true
+	}
+	return false
 }
 
 func (c *originCache) remember(tags []fingerprint) {
@@ -105,8 +136,9 @@ func (c *originCache) persist(queued bool) {
 	if queued {
 		c.queued = false
 	}
-	b := make([]byte, 0, len(c.order)*sha256.Size)
-	for _, tag := range c.order {
+	b := make([]byte, 0, len(c.known)*sha256.Size)
+	for e := c.order.Front(); e != nil; e = e.Next() {
+		tag := e.Value.(fingerprint)
 		b = append(b, tag[:]...)
 	}
 	c.mu.Unlock()
@@ -115,8 +147,9 @@ func (c *originCache) persist(queued bool) {
 }
 
 type origin struct {
-	cache *originCache
-	key   fingerprint
+	cache         *originCache
+	proofs, tools *originCache
+	key           fingerprint
 }
 
 func (s *snapshot) origin(route config.Route) origin {
@@ -128,7 +161,12 @@ func (s *snapshot) routeOrigin(route config.Route, base, key string) origin {
 	scope, _ := json.Marshal([4]string{"codex-go/origin/v1", route.ProviderID, base, route.Model.ID})
 	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write(scope)
-	return origin{s.origins, fingerprint(mac.Sum(nil))}
+	o := origin{cache: s.origins, key: fingerprint(mac.Sum(nil))}
+	if o.cache != nil && base == codexServer && strings.HasPrefix(route.ProviderID, config.PlanPrefix) {
+		o.proofs = o.cache.partition(o.tag("partition", "proofs", "v1"))
+		o.tools = o.cache.partition(o.tag("partition", "tools", "v1"))
+	}
+	return o
 }
 
 func (o origin) tag(kind, typ, value string) fingerprint {
@@ -139,14 +177,37 @@ func (o origin) tag(kind, typ, value string) fingerprint {
 	return fingerprint(mac.Sum(nil))
 }
 
+// Read and write each kind using the same policy. Frequent encrypted
+// function calls have their own budget, separate from rare search/agent
+// proofs. Ordinary response IDs and reasoning stay in the legacy cache.
+func (o origin) bucket(kind, typ string) *originCache {
+	if o.proofs != nil {
+		switch {
+		case kind == "search" || kind == "agent" || typ == "tool_search_call":
+			return o.proofs
+		case kind == "state" && (typ == "function_call" || typ == "custom_tool_call" || typ == "local_shell_call"):
+			return o.tools
+		}
+	}
+	return o.cache
+}
+
 func (o origin) knows(kind, typ, value string) bool {
 	if value == "" {
 		return false
 	}
 	tag := o.tag(kind, typ, value)
-	o.cache.mu.RLock()
-	defer o.cache.mu.RUnlock()
-	return o.cache.known[tag]
+	bucket := o.bucket(kind, typ)
+	if bucket.has(tag) {
+		return true
+	}
+	// Upgrade only an exact, already authenticated v1 hit. Never reconstruct
+	// ownership from the client's transcript, a matching slug or a call ID.
+	if bucket != o.cache && o.cache.has(tag) {
+		bucket.rememberLinked([]fingerprint{tag})
+		return true
+	}
+	return false
 }
 
 type itemState struct {
@@ -183,8 +244,9 @@ func (o origin) verify(i itemState) (trusted, knownID bool) {
 
 type originRecorder struct {
 	origin
-	pending []fingerprint
-	linked  bool
+	pending    map[*originCache][]fingerprint
+	linked     bool
+	grantImage func()
 }
 
 type observedItem struct {
@@ -195,6 +257,18 @@ type observedItem struct {
 	Execution       json.RawMessage
 }
 
+func (r *originRecorder) stage(kind, typ, value string) {
+	if r.pending == nil {
+		r.pending = make(map[*originCache][]fingerprint)
+	}
+	c := r.bucket(kind, typ)
+	tags := append(r.pending[c], r.tag(kind, typ, value))
+	if len(tags) > maxOrigins {
+		tags = tags[len(tags)-maxOrigins:]
+	}
+	r.pending[c] = tags
+}
+
 func (r *originRecorder) record(item observedItem) {
 	if item.Type == "" {
 		return
@@ -202,7 +276,7 @@ func (r *originRecorder) record(item observedItem) {
 	// Codex generates the search result ID locally. The upstream call ID
 	// is the link we can attest, including on incremental WebSocket turns.
 	if item.Type == "tool_search_call" && item.CallID != "" && string(item.Execution) == `"client"` {
-		r.pending = append(r.pending, r.tag("search", item.Type, item.CallID))
+		r.stage("search", item.Type, item.CallID)
 	}
 	// Codex v2 wraps the collaboration message argument as an opaque
 	// agent_message part on the next turn. Only remember the exact payload
@@ -213,18 +287,16 @@ func (r *originRecorder) record(item observedItem) {
 			var args string
 			var payload struct{ Message string }
 			if json.Unmarshal(item.Arguments, &args) == nil && jsontext.Value(args).IsValid() && json.Unmarshal([]byte(args), &payload) == nil && payload.Message != "" {
-				r.pending = append(r.pending, r.tag("agent", "agent_message", payload.Message))
+				r.stage("agent", "agent_message", payload.Message)
 			}
 		}
 	}
 	if opaque := item.opaque(); opaque != "" {
-		r.pending = append(r.pending, r.tag("state", item.Type, opaque))
+		r.stage("state", item.Type, opaque)
 	}
 	if item.ID != "" {
-		r.pending = append(r.pending, r.tag("id", item.Type, item.ID), r.tag("reference", "", item.ID))
-	}
-	if len(r.pending) > maxOrigins {
-		r.pending = r.pending[len(r.pending)-maxOrigins:]
+		r.stage("id", item.Type, item.ID)
+		r.stage("reference", "", item.ID)
 	}
 }
 
@@ -235,18 +307,47 @@ type responseState struct {
 	Output []observedItem  `json:"output"`
 }
 
+func (s responseState) valid(inProgress bool) bool {
+	return (s.Status == "" || s.Status == "completed" || inProgress && s.Status == "in_progress") &&
+		(len(s.Error) == 0 || string(s.Error) == "null")
+}
+
+type responseEvent struct {
+	responseState
+	Type     string        `json:"type"`
+	Model    string        `json:"model"`
+	Item     observedItem  `json:"item"`
+	Response responseState `json:"response"`
+}
+
+// A 200 status, heartbeat or quota update is not an accepted generation.
+// Check both error envelopes before the client can receive an image tool call.
+func (e *responseEvent) acceptsImages(streaming bool) bool {
+	progress := streaming && e.Type != "response.completed"
+	if !e.responseState.valid(progress) || !e.Response.valid(progress) {
+		return false
+	}
+	if !streaming {
+		return (e.Type == "" || e.Type == "response") && (e.ID != "" || e.Model != "" || e.Status == "completed" || e.Output != nil)
+	}
+	switch e.Type {
+	case "response.created", "response.in_progress", "response.output_item.added", "response.output_item.done", "response.completed":
+		return true
+	}
+	return false
+}
+
 // Publish provenance only on successful completion. The next tool result can
 // arrive as soon as we send the terminal event, before its disk sync finishes.
 // Return the same validated ID to the linked socket for its next create.
 func (r *originRecorder) observe(data []byte, streaming bool) (completedID string) {
-	var event struct {
-		responseState
-		Type     string        `json:"type"`
-		Item     observedItem  `json:"item"`
-		Response responseState `json:"response"`
-	}
+	var event responseEvent
 	if !jsontext.Value(data).IsValid() || json.Unmarshal(data, &event) != nil {
 		return
+	}
+	if r.grantImage != nil && event.acceptsImages(streaming) {
+		r.grantImage()
+		r.grantImage = nil
 	}
 	response := event.responseState
 	if event.Type == "error" || event.Type == "response.failed" || event.Type == "response.incomplete" {
@@ -263,19 +364,21 @@ func (r *originRecorder) observe(data []byte, streaming bool) (completedID strin
 			return
 		}
 	}
-	if response.Status != "" && response.Status != "completed" || len(response.Error) != 0 && string(response.Error) != "null" {
+	if !response.valid(false) {
 		return
 	}
 	for _, item := range response.Output {
 		r.record(item)
 	}
 	if response.ID != "" {
-		r.pending = append(r.pending, r.tag("response", "", response.ID))
+		r.stage("response", "", response.ID)
 	}
-	if r.linked {
-		r.cache.rememberLinked(r.pending)
-	} else {
-		r.cache.remember(r.pending)
+	for c, tags := range r.pending {
+		if r.linked {
+			c.rememberLinked(tags)
+		} else {
+			c.remember(tags)
+		}
 	}
 	r.pending = nil
 	return response.ID

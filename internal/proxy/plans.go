@@ -44,7 +44,8 @@ func normalizePlanStream(res *http.Response) {
 	}
 }
 
-// Image generation uses the primary account's separate native endpoints.
+// Keep Codex's image_gen namespace. The hosted Responses tool is a different
+// protocol; native generation and editing use the dedicated Images routes.
 // Preserve the official schemas and order of the other Codex tools.
 func linkedTools(raw []byte) ([]byte, error) {
 	// Tool lists recur even with previous_response_id. Inspect their types

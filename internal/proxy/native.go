@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
@@ -12,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,57 +42,7 @@ type nativeRoutes struct {
 	linked     map[string]bool
 	mu         sync.Mutex
 	lastWarm   time.Time
-	imageTurns map[string]time.Time
-}
-
-// Codex's built-in image tool uses a separate model family that isn't
-// advertised by the chat model catalog. Never match a provider/alias here.
-var imageModel = regexp.MustCompile(`^gpt-image-[0-9][a-zA-Z0-9.-]*$`)
-
-// The native tool sends its own model, so the Images request alone cannot
-// distinguish a subscription turn from a third-party tool invocation.
-func turnID(h http.Header) string {
-	var meta struct {
-		ID string `json:"turn_id"`
-	}
-	if len(h.Values("X-Codex-Turn-Metadata")) != 1 || json.Unmarshal([]byte(h.Get("X-Codex-Turn-Metadata")), &meta) != nil || len(meta.ID) > 128 {
-		return ""
-	}
-	return meta.ID
-}
-
-// Retain only a bounded set of recent native turn IDs. No auth or prompts.
-func (c *nativeRoutes) rememberTurn(id string, official bool) {
-	if id == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !official {
-		delete(c.imageTurns, id)
-		return
-	}
-	if _, exists := c.imageTurns[id]; !exists && len(c.imageTurns) >= 256 {
-		var oldest string
-		for key, at := range c.imageTurns {
-			if oldest == "" || at.Before(c.imageTurns[oldest]) {
-				oldest = key
-			}
-		}
-		delete(c.imageTurns, oldest)
-	}
-	c.imageTurns[id] = time.Now()
-}
-
-func (c *nativeRoutes) allowsImages(h http.Header) bool {
-	id := h.Get("X-Codex-Image-Turn-Id")
-	if id == "" || len(h.Values("X-Codex-Image-Turn-Id")) != 1 || id != turnID(h) {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	at, ok := c.imageTurns[id]
-	return ok && time.Since(at) < 2*time.Hour
+	imageTurns map[string]*imageTurn
 }
 
 func NewNative(g *Gateway) *Native {
@@ -143,7 +91,7 @@ func (n *Native) Close() {
 func (n *Native) Set(p integration.Plan) {
 	var routes *nativeRoutes
 	if p.Active && p.Prefix != "" {
-		routes = &nativeRoutes{prefix: p.Prefix, official: make(map[string]bool), imageTurns: make(map[string]time.Time)}
+		routes = &nativeRoutes{prefix: p.Prefix, official: make(map[string]bool)}
 		routes.lifetime, routes.cancel = context.WithCancel(context.Background())
 		routes.linked = p.LinkedModels()
 		for _, m := range p.Official {
@@ -183,6 +131,7 @@ func (n *Native) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.RequestURI = r.URL.RequestURI()
 	w.Header().Set("Cache-Control", "no-store")
 	imageRequest := path == "/images/generations" || path == "/images/edits"
+	var owner imageOwner
 	switch path {
 	case "/models":
 		if r.Method != "GET" {
@@ -199,9 +148,13 @@ func (n *Native) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 405, "POST required")
 			return
 		}
-		if imageRequest && !cfg.allowsImages(r.Header) {
-			fail(w, 403, "subscription images require a current official Codex turn")
-			return
+		if imageRequest {
+			var ok bool
+			owner, ok = cfg.imageOwner(r.Header)
+			if !ok {
+				fail(w, 403, imageTurnRequired)
+				return
+			}
 		}
 	default:
 		fail(w, 404, "unknown native endpoint")
@@ -230,7 +183,12 @@ func (n *Native) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	src := &checkedReader{Reader: plain, ctx: r.Context()}
-	request, err := nativeModel(src, false)
+	var request nativeRequest
+	if owner.slug != "" {
+		request, err = scanNative(src, false, linkedImageField)
+	} else {
+		request, err = nativeModel(src, false)
+	}
 	plain.Close()
 	switch {
 	case raw.err != nil:
@@ -254,8 +212,21 @@ func (n *Native) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "official image model required")
 		return
 	}
-	if path == "/responses" {
-		cfg.rememberTurn(turnID(r.Header), cfg.official[model])
+	if imageRequest {
+		if current, ok := cfg.imageOwner(r.Header); !ok || current != owner || n.routes.Load() != cfg {
+			fail(w, 403, imageTurnRequired)
+			return
+		}
+		if owner.slug != "" {
+			n.linkedImage(w, r, cfg, path, owner, &raw)
+			return
+		}
+	} else if path == "/responses" {
+		if cfg.official[model] {
+			cfg.rememberTurn(turnID(r.Header), imageOwner{})
+		} else if n.Codex == nil || !cfg.linked[model] {
+			cfg.rememberTurn(turnID(r.Header), imageOwner{denied: true})
+		}
 	}
 	if imageRequest || cfg.official[model] {
 		r.Body = io.NopCloser(raw.reader())
@@ -276,7 +247,7 @@ func (n *Native) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if path != "/responses" {
-			fail(w, 400, "关联订阅仅支持 Responses 模型推理，请新建会话或选回原生模型")
+			fail(w, 400, "关联订阅不支持此原生路径，请新建会话或选回原生模型")
 			return
 		}
 		n.linkedHTTP(w, r, cfg, s, model, &raw, encoding, started)
@@ -344,9 +315,12 @@ func (r *checkedReader) Read(p []byte) (int, error) {
 }
 
 type nativeRequest struct {
-	model    string
-	previous *string
-	warmup   bool
+	turn        string
+	conflict    string
+	invalidTurn bool
+	model       string
+	previous    *string
+	warmup      bool
 }
 
 // Scan the complete JSON before routing, including duplicate keys inside
@@ -387,6 +361,10 @@ func scanNative(src io.Reader, socket bool, field func(string, *jsontext.Decoder
 				return req, errModel
 			}
 			req.model = value.String()
+		case socket && strings.EqualFold(name, "client_metadata"):
+			if name != "client_metadata" || req.readFrameTurn(d) != nil {
+				return req, errJSON
+			}
 		case socket && strings.EqualFold(name, "previous_response_id"):
 			value, err := d.ReadToken()
 			if err != nil || name != "previous_response_id" || (value.Kind() != '"' && value.Kind() != 'n') {

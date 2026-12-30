@@ -329,7 +329,7 @@ const accountPage=(()=>{
    <section class="panel panelBody plans">
     <div class="line"><h2>在 Codex 中使用</h2>${count||n.pending?pill(n.active?n.pending?'目录待更新':'已发布':'待接入',active?'dot ok':'warn'):''}</div>
     <p class="spacer">${n.pending?'请更新统一目录并重启客户端，移除或刷新过的模型也会同步。':count&&active?'在新会话中选择带账号名称的模型，使用该账号的订阅或积分。':'关联账号后，先在「模型目录」选择要显示的模型，再到「原生接入」确认并重启客户端。'}</p>
-    <p class="sub">切换账号会发送当前会话中可回放的历史消息和代码。建议不同账号分开会话。生图等原生功能请选回主账号。${usageLink}</p>
+    <p class="sub">推理、生图和改图使用所选账号，失败不切换账号。切换账号会发送可回放的消息、图片和代码，建议分开会话。${usageLink}</p>
     ${count||n.pending?`<div class="chips spacer">${button('nav','模型目录','cube','','cube')}${button('nav','前往原生接入','arrow',active?'':'primary','link')}</div>`:''}
    </section>`
  }
@@ -337,7 +337,7 @@ const accountPage=(()=>{
    const rename=mode==='rename'
    editor.innerHTML=`<div class="dialogHead"><h2 id="editor-title">${rename?'修改账号名称':'关联订阅账号'}</h2></div>
     <div class="panelBody">${!a||rename?field('planName','账号名称',a?.Name||'','maxlength="32" placeholder="例如：个人订阅" autocomplete="off"'):`<strong>${esc(a.Name)}</strong>`}
-     <p class="sub spacer">${rename?'新名称会显示在模型列表和统计中，请更新目录后重启客户端。':'在官方页面登录额外的 Codex 账号。登录由 Codex 保存在本机独立凭据库中，模型推理和额度查询共用此次登录，主账号保持不变。'}</p>
+     <p class="sub spacer">${rename?'新名称会显示在模型列表和统计中，请更新目录后重启客户端。':'在官方页面登录额外的 Codex 账号。登录由 Codex 保存在本机独立凭据库中，推理、生图、改图与额度查询共用此次登录，主账号保持不变。'}</p>
     </div><div class="formFoot"><span id="feedback" role="alert"></span>${button('account-cancel','取消')}${button(rename?'account-save':'account-start',rename?'保存':'登录 Codex','','primary',a?.ID||'')}</div>`
    editor.showModal()
    editor.querySelector('input')?.focus()

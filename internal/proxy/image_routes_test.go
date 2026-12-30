@@ -66,7 +66,7 @@ func TestSubscriptionImageStreams(t *testing.T) {
 	n := NewNative(f.g)
 	defer n.Close()
 	n.Set(integration.Plan{Active: true, Prefix: prefix})
-	n.routes.Load().rememberTurn(turn, true)
+	n.routes.Load().rememberTurn(turn, imageOwner{})
 	for _, tc := range []struct {
 		path, data      string
 		errors, reports int64
@@ -215,16 +215,17 @@ func TestNativeImageRoutes(t *testing.T) {
 }
 
 func TestImageTurnExpiry(t *testing.T) {
-	c := nativeRoutes{imageTurns: make(map[string]time.Time)}
+	var c nativeRoutes
 	h := http.Header{}
 	h.Set("X-Codex-Image-Turn-ID", "old")
 	h.Set("X-Codex-Turn-Metadata", `{"turn_id":"old"}`)
-	c.imageTurns["old"] = time.Now().Add(-3 * time.Hour)
-	if c.allowsImages(h) {
+	c.rememberTurn("old", imageOwner{})
+	c.imageTurns["old"].at = time.Now().Add(-3 * time.Hour)
+	if _, ok := c.imageOwner(h); ok {
 		t.Fatal("expired turn accepted")
 	}
 	for i := range 300 {
-		c.rememberTurn(fmt.Sprint(i), true)
+		c.rememberTurn(fmt.Sprint(i), imageOwner{})
 	}
 	if _, ok := c.imageTurns["old"]; ok || len(c.imageTurns) != 256 {
 		t.Fatal("turn cache not bounded")

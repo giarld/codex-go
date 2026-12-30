@@ -21,6 +21,7 @@ go.work.sum
 .codex-go/
 config.toml
 *.toml.origins
+*.toml.origins.*
 *.toml.subscriptions
 *.toml.subscriptions.lock
 *.toml.usage.json

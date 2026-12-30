@@ -33,7 +33,7 @@ func TestCodexClient(t *testing.T) {
 	t.Run("custom", func(t *testing.T) { testClient(t, "custom") })
 	t.Run("native", func(t *testing.T) { testClient(t, "native") })
 	t.Run("linked", func(t *testing.T) { t.Setenv("CODEX_GO_TEST_CATALOG", ""); testClient(t, "linked") })
-	for _, scenario := range []string{"linked-subagent", "linked-subagent-v2", "linked-subagent-search", "linked-subagent-search-v2", "linked-websocket", "linked-fast"} {
+	for _, scenario := range []string{"linked-subagent", "linked-subagent-v2", "linked-subagent-search", "linked-subagent-search-v2", "linked-websocket", "linked-search-recovery", "linked-fast", "linked-images", "linked-images-http"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Setenv("CODEX_GO_TEST_CATALOG", "")
 			testClient(t, scenario)
@@ -60,13 +60,17 @@ func TestCodexClient(t *testing.T) {
 	}
 }
 func testClient(t *testing.T, scenario string) {
+	linkedImages := strings.HasPrefix(scenario, "linked-images")
 	linkedSpawn := strings.HasPrefix(scenario, "linked-subagent")
-	search := strings.HasPrefix(scenario, "linked-subagent-search")
-	mixed, spawn, images := scenario != "custom", scenario == "subagent" || linkedSpawn, scenario == "images"
+	recoverSearch := scenario == "linked-search-recovery"
+	// Disable incremental socket reuse to force a full replay on the second user turn.
+	linkedHTTP := scenario == "linked-images-http" || recoverSearch
+	search := recoverSearch || strings.HasPrefix(scenario, "linked-subagent-search")
+	mixed, spawn, images := scenario != "custom", scenario == "subagent" || linkedSpawn, scenario == "images" || linkedImages
 	checkEffort := scenario == "effort"
 	linkedFast := scenario == "linked-fast"
-	linkedWS := scenario == "linked-websocket" || linkedFast
-	linked := scenario == "linked" || linkedSpawn || linkedWS
+	linkedMultiTurn := scenario == "linked-websocket" || linkedFast || recoverSearch
+	linked := scenario == "linked" || linkedSpawn || linkedMultiTurn || linkedImages
 	const linkedModel = "chatgpt/alpha/target"
 	checkContext := scenario == "context"
 	var window int64
@@ -92,11 +96,11 @@ func testClient(t *testing.T, scenario string) {
 	}
 	if linked {
 		models[1] = linkedModel
-		if spawn {
+		if spawn || linkedImages {
 			models[0] = linkedModel
 		}
 	}
-	if linkedWS {
+	if linkedMultiTurn {
 		models = []string{linkedModel, linkedModel}
 		if linkedFast {
 			models = append(models, linkedModel, linkedModel)
@@ -140,7 +144,7 @@ func testClient(t *testing.T, scenario string) {
 			mockContext(t, w, r, body, n)
 			return
 		}
-		if images && mockImageTool(t, w, r, body, n) {
+		if images && mockImageTool(t, w, r, body, n, linkedImages) {
 			return
 		}
 		type tool struct {
@@ -158,7 +162,7 @@ func testClient(t *testing.T, scenario string) {
 				Tools []tool
 			}
 		}
-		official := mixed && !checkEffort && !(linked && spawn) && !linkedWS && (spawn || images || n != 2)
+		official := mixed && !checkEffort && !(linked && spawn) && !linkedImages && !linkedMultiTurn && (spawn || images || n != 2)
 		want := "target"
 		if official {
 			var meta struct {
@@ -209,7 +213,7 @@ func testClient(t *testing.T, scenario string) {
 			}
 		}
 		p := "a"
-		if linked && (spawn || linkedWS) {
+		if linked && (spawn || linkedMultiTurn || linkedImages) {
 			p = "b"
 		}
 		if checkEffort {
@@ -220,7 +224,7 @@ func testClient(t *testing.T, scenario string) {
 			p, _, _ = strings.Cut(models[n-1], "/")
 			t.Logf("third-party %s received reasoning.effort=%s", p, req.Reasoning.Effort)
 		}
-		if !spawn && !images && !linkedWS && n == 2 {
+		if !spawn && !images && !linkedMultiTurn && n == 2 {
 			p = "b"
 			fields := []string{"internal_chat_message_metadata_passthrough", "client_metadata", "additional_tools"}
 			for _, field := range fields {
@@ -239,10 +243,28 @@ func testClient(t *testing.T, scenario string) {
 			if scenario == "native" && n == 3 && !bytes.Contains(body, []byte("mock-reply-2")) {
 				t.Error("second turn history missing")
 			}
+		} else if linkedHTTP {
+			checkIsolated(t, r)
 		} else if r.URL.Path != "/"+p+"/v1/responses" || r.Header.Get("Authorization") != "Bearer secret-"+p {
 			t.Error("wrong provider")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if recoverSearch {
+			switch n {
+			case 1:
+				emitSearch(w, oldSearch)
+				return
+			case 2:
+				if !bytes.Contains(body, []byte(`"tool_search_output"`)) {
+					t.Error("missing verified tool result")
+				}
+			case 3:
+				if !bytes.Contains(body, []byte(omittedSearchNotice)) || bytes.Contains(body, []byte("private-call")) ||
+					!bytes.Contains(body, []byte("synthetic-prompt-2")) || !bytes.Contains(body, []byte("mock-reply-2")) {
+					t.Error("full replay must keep visible history without the stale search")
+				}
+			}
+		}
 		if spawn {
 			if search && n == 1 {
 				if !bytes.Contains(body, []byte(`"tool_search"`)) || !strings.HasSuffix(scenario, "-v2") && bytes.Contains(body, []byte(`"spawn_agent"`)) {
@@ -464,9 +486,10 @@ stream_max_retries = 0
 			catalogConfig = mockCatalog(catalogConfig)
 			route := catalogConfig.Routes[linkedModel]
 			route.Model.SearchTool = search
+			route.Model.Image = linkedImages
 			route.Model.Fast = linkedFast
 			route.Model.Window = 500000
-			if linkedWS {
+			if linkedMultiTurn {
 				route.Model.Window = 272000
 				route.Model.ExperimentalContext = true
 			}
@@ -477,7 +500,14 @@ stream_max_retries = 0
 			prior := native.official.Transport
 			linkedSocket := mockLinkedSocket(t, upstream, &wsTurns)
 			native.official.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+				if linkedImages && strings.Contains(r.URL.Path, "/images/") {
+					return prior.RoundTrip(r)
+				}
 				if r.Header.Get("Authorization") == "Bearer isolated-chatgpt/alpha" {
+					if linkedHTTP {
+						checkIsolated(t, r)
+						return prior.RoundTrip(r)
+					}
 					if r.Header.Get("Upgrade") == "" {
 						t.Error("unexpected HTTP instead of linked WebSocket")
 						return nil, http.ErrNotSupported
@@ -565,7 +595,7 @@ stream_max_retries = 0
 			if m.Method == "error" {
 				t.Fatalf("turn error: %.500s", m.Params)
 			}
-			if (checkContext || scenario == "linked" || linkedWS) && m.Method == "thread/tokenUsage/updated" {
+			if (checkContext || scenario == "linked" || linkedMultiTurn) && m.Method == "thread/tokenUsage/updated" {
 				var event struct {
 					TokenUsage struct{ ModelContextWindow int64 }
 				}
@@ -670,6 +700,18 @@ stream_max_retries = 0
 		t.Fatal("missing thread id")
 	}
 	for i, p := range models {
+		if recoverSearch && i == 1 {
+			// Lose the proof between user turns, as in an old, busy gateway.
+			l, ok := native.linkedRoute(f.g.active.Load(), linkedModel)
+			if !ok || !l.source.knows("search", "tool_search_call", "private-call") {
+				t.Fatal("first turn did not record the search")
+			}
+			var newer []fingerprint
+			for j := range maxOrigins {
+				newer = append(newer, l.source.tag("search", "tool_search_call", fmt.Sprint(j)))
+			}
+			l.source.proofs.remember(newer)
+		}
 		turn := obj{"threadId": created.Thread.ID, "model": p, "input": []obj{{"type": "text", "text": fmt.Sprintf("synthetic-prompt-%d", i+1)}}}
 		if linkedFast {
 			// Start at standard speed, opt in, inherit, then switch back.
@@ -707,12 +749,12 @@ stream_max_retries = 0
 		if scenario == "linked" && p == linkedModel && window != 475000 {
 			t.Fatalf("linked model usable context = %d, want 95%% of 500000", window)
 		}
-		if linkedWS && window != 258400 {
+		if linkedMultiTurn && window != 258400 {
 			t.Fatalf("linked model usable context = %d, want 95%% of 272000", window)
 		}
 		t.Log("completed turn", i+1, p)
 	}
-	if linked && wsTurns.Load() == 0 {
+	if linked && !linkedHTTP && wsTurns.Load() == 0 {
 		t.Error("linked model did not use WebSocket")
 	}
 	if ws && wsTurns.Load() == 0 {
@@ -727,8 +769,18 @@ stream_max_retries = 0
 			t.Fatalf("expected 95%% of 272000 and two responses with one compact request, got window=%d requests=%d", window, hits.Load())
 		}
 	} else if images {
+		if linkedImages {
+			stats := f.g.Stats()
+			if stats.Subscription.Requests != 0 || stats.ThirdParty.Requests != 0 || stats.Providers["chatgpt/alpha"].Requests != 5 || stats.Providers["chatgpt/alpha"].Errors != 0 {
+				t.Fatalf("linked image usage: %+v", stats)
+			}
+		}
 		if hits.Load() != 5 {
 			t.Fatalf("expected 3 Responses and 2 Images calls, got %d", hits.Load())
+		}
+	} else if recoverSearch {
+		if hits.Load() != 3 {
+			t.Fatalf("unexpected request count after recovery: %d", hits.Load())
 		}
 	} else if int(hits.Load()) != len(models) {
 		t.Fatalf("unexpected upstream count %d", hits.Load())
@@ -737,6 +789,10 @@ stream_max_retries = 0
 
 func mockToolSearch(w http.ResponseWriter) {
 	const item = `{"type":"tool_search_call","id":"ts_1","call_id":"call_search","execution":"client","arguments":{"query":"spawn_agent wait_agent","limit":8}}`
+	emitSearch(w, item)
+}
+
+func emitSearch(w http.ResponseWriter, item string) {
 	fmt.Fprint(w, "data: "+`{"type":"response.created","response":{"id":"resp_search","status":"in_progress"}}`+"\n\n")
 	for _, kind := range []string{"added", "done"} {
 		fmt.Fprintf(w, "data: "+`{"type":"response.output_item.%s","output_index":0,"item":%s}`+"\n\n", kind, item)

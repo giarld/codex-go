@@ -218,6 +218,7 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	req := func(code int, body string) string {
 		r := f.req(body)
 		r.URL.Path = prefix + "/responses"
+		r.Header.Set("X-Codex-Turn-Metadata", `{"turn_id":"http-to-ws"}`)
 		r.Header.Set("ChatGPT-Account-ID", "private")
 		r.Header.Set("Cookie", "private")
 		r.Header.Set("X-Api-Key", "private")
@@ -228,6 +229,14 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	if b := req(200, payload); !strings.Contains(b, slug) || strings.Contains(b, "codex.rate_limits") || frames.Load() != 1 || posts.Load() != 0 {
 		t.Fatal("failed to prefer socket")
 	}
+	checkTurn := func(id string, want bool) {
+		t.Helper()
+		owner, ok := n.routes.Load().imageOwner(imageRequest(n, generatePath, id, imageBody).Header)
+		if ok != want || ok && owner.slug != slug {
+			t.Fatalf("unexpected image grant: %s, allowed=%v", id, ok)
+		}
+	}
+	checkTurn("http-to-ws", true)
 	if q, ok := n.PlanQuota("chatgpt/alpha"); !ok || q.Transport != "WebSocket" || q.Primary == nil || *q.Primary.Used != 34 {
 		t.Fatal("lost linked rate limits")
 	} else if q.Timing == nil || q.Timing.FirstEventMS == nil || q.Timing.FirstTextMS != nil || q.Timing.Reused || q.Timing.BodyBytes == 0 {
@@ -307,7 +316,7 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	defer c.CloseNow()
 	warm, stop := context.WithTimeout(t.Context(), 4*time.Second)
 	defer stop()
-	if err := c.Write(warm, websocket.MessageText, []byte(strings.Replace(create, `"input"`, `"generate":false,"input"`, 1))); err != nil {
+	if err := c.Write(warm, websocket.MessageText, []byte(strings.Replace(create, `"input"`, `"generate":false,"client_metadata":{"turn_id":"warmup"},"input"`, 1))); err != nil {
 		t.Fatal(err)
 	}
 	for _, typ := range []string{"response.created", "response.completed"} {
@@ -318,18 +327,22 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	if q, _ := n.PlanQuota("chatgpt/alpha"); q.Transport != "HTTP" {
 		t.Fatal("warmup replaced the last generation")
 	}
-	send(c, create, true)
+	checkTurn("warmup", false)
+	send(c, strings.Replace(create, `"input"`, `"client_metadata":{"turn_id":"ws-first","x-codex-turn-metadata":"{\"turn_id\":\"ws-first\"}"},"input"`, 1), true)
+	checkTurn("ws-first", true)
 	first, _ := n.PlanQuota("chatgpt/alpha")
 	if first.Timing == nil || first.Timing.Reused || first.Timing.Incremental {
 		t.Fatal("warmup consumed the connection timings")
 	}
 	const output = `{"type":"function_call_output","call_id":"tool","output":"synthetic"}`
-	send(c, `{"input":[`+output+`],"previous_response_id":"ws-1","type":"response.create","model":"`+slug+`"}`, true)
+	send(c, `{"input":[`+output+`],"previous_response_id":"ws-1","type":"response.create","model":"`+slug+`","client_metadata":{"x-codex-turn-metadata":"{\"turn_id\":\"ws-second\"}"}}`, true)
+	checkTurn("ws-second", true)
 	next, _ := n.PlanQuota("chatgpt/alpha")
 	if next.Timing == nil || !next.Timing.Reused || !next.Timing.Incremental || next.Timing.AuthMS != 0 || next.Timing.HandshakeMS != 0 || first.Timing.Reused {
 		t.Fatal("incremental create did not separate connection and response timings")
 	}
-	send(c, strings.Replace(create, "alpha", "beta", 1), false)
+	send(c, strings.Replace(`{"client_metadata":{"turn_id":"rejected"},`+create[1:], "alpha", "beta", 1), false)
+	checkTurn("rejected", false)
 	c = dial()
 	defer c.CloseNow()
 	send(c, strings.Replace(create, `"input"`, `"previous_response_id":"ws-1","input"`, 1), false)
@@ -366,6 +379,13 @@ func TestLinkedIdentityAndFallback(t *testing.T) {
 	if q, _ := n.PlanQuota("chatgpt/alpha"); q.Timing == nil || q.Timing.BodyBytes != first.Timing.BodyBytes {
 		t.Fatal("dropped metadata changed the forwarded request size")
 	}
+	// An ambiguous frame must not leave either ID usable, even when one
+	// was already granted to the primary login on a different connection.
+	n.routes.Load().rememberTurn("prior-primary", imageOwner{})
+	send(c, `{"client_metadata":{"turn_id":"prior-primary","x-codex-turn-metadata":"{\"turn_id\":\"ws-first\"}"},`+create[1:], true)
+	checkTurn("prior-primary", false)
+	checkTurn("ws-first", false)
+	checkTurn("ws-second", true)
 	cancel()
 	ctx, done := context.WithTimeout(t.Context(), 2*time.Second)
 	defer done()

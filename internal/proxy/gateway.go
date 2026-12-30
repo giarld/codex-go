@@ -277,10 +277,10 @@ func (s *snapshot) send(w http.ResponseWriter, ctx context.Context, path string,
 		fail(w, 502, "codex-go: 未收到上游 HTTP 响应，"+config.NetworkError(err).Error())
 		return
 	}
-	relayResponse(w, res, route, measure, s.origin(route))
+	relayResponse(w, res, route, measure, &originRecorder{origin: s.origin(route)})
 }
 
-func relayResponse(w http.ResponseWriter, res *http.Response, route config.Route, measure *measurement, source origin) {
+func relayResponse(w http.ResponseWriter, res *http.Response, route config.Route, measure *measurement, recorder *originRecorder) {
 	defer res.Body.Close()
 	measure.failed = res.StatusCode >= 400
 	if res.StatusCode >= 300 && res.StatusCode < 400 || res.StatusCode < 200 || res.Header.Get("Content-Encoding") != "" {
@@ -293,14 +293,13 @@ func relayResponse(w http.ResponseWriter, res *http.Response, route config.Route
 		}
 	}
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	recorder := originRecorder{origin: source, linked: measure.quota != nil}
 	if kind == "text/event-stream" {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(res.StatusCode)
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			return
 		}
-		if err := stream(w, res.Body, route.Slug, measure, &recorder); err != nil {
+		if err := stream(w, res.Body, route.Slug, measure, recorder); err != nil {
 			measure.failed = true
 			panic(http.ErrAbortHandler)
 		}

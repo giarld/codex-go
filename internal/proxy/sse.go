@@ -48,7 +48,7 @@ func stream(w http.ResponseWriter, src io.Reader, slug string, measure *measurem
 
 func rewriteEvent(event []byte, slug string, measure *measurement, recorder *originRecorder) []byte {
 	if !bytes.Contains(event, []byte("model")) && !bytes.Contains(event, []byte("\\u")) && !hasStats(event) &&
-		!bytes.Contains(event, []byte("response.output_item.done")) && !measure.hasQuotaFrame(event) && !measure.needsTiming(event) {
+		!bytes.Contains(event, []byte("response.output_item.done")) && !measure.hasQuotaFrame(event) && !measure.needsTiming(event) && recorder.grantImage == nil {
 		return event
 	}
 	data, other := eventData(event)

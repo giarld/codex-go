@@ -19,6 +19,7 @@ const requireLogin = "请在「订阅账号」中登录该账号的 Codex，刷�
 // An HTTP-only downstream can still benefit from a Codex WebSocket. Convert
 // the frame stream to SSE without retrying a submitted generation.
 func (n *Native) linkedHTTP(w http.ResponseWriter, r *http.Request, cfg *nativeRoutes, s *snapshot, slug string, raw *requestSpool, encoding string, started time.Time) {
+	turn := cfg.rememberTurn(turnID(r.Header), imageOwner{slug: slug})
 	l, ok := n.linkedRoute(s, slug)
 	if !ok {
 		fail(w, 403, requireLogin)
@@ -35,7 +36,7 @@ func (n *Native) linkedHTTP(w http.ResponseWriter, r *http.Request, cfg *nativeR
 	src.Close()
 	if err != nil {
 		if errors.Is(err, errState) {
-			fail(w, 409, "该历史无法在此 Codex 账号继续，请新建会话")
+			failLinkedReplay(w, err)
 			return
 		}
 		failRequest(w, err)
@@ -57,8 +58,9 @@ func (n *Native) linkedHTTP(w http.ResponseWriter, r *http.Request, cfg *nativeR
 		fail(w, 403, requireLogin)
 		return
 	}
+	rec := &originRecorder{origin: l.source, linked: true, grantImage: cfg.imageGrant(turn, l.imageOwner(a))}
 	if up != nil {
-		l.socketToSSE(ctx, w, up, &body, timing)
+		l.socketToSSE(ctx, w, up, &body, timing, rec)
 		return
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, codexServer+"/responses", body.reader())
@@ -83,10 +85,10 @@ func (n *Native) linkedHTTP(w http.ResponseWriter, r *http.Request, cfg *nativeR
 		return
 	}
 	normalizePlanStream(res)
-	relayResponse(w, res, l.route, m, l.source)
+	relayResponse(w, res, l.route, m, rec)
 }
 
-func (l linkedRoute) socketToSSE(ctx context.Context, w http.ResponseWriter, up *websocket.Conn, body *requestSpool, timing PlanTiming) {
+func (l linkedRoute) socketToSSE(ctx context.Context, w http.ResponseWriter, up *websocket.Conn, body *requestSpool, timing PlanTiming, rec *originRecorder) {
 	src := body.reader()
 	if _, err := io.CopyN(io.Discard, src, 1); err != nil {
 		failRequest(w, errSpool)
@@ -100,7 +102,6 @@ func (l linkedRoute) socketToSSE(ctx context.Context, w http.ResponseWriter, up 
 		fail(w, 502, "Codex WebSocket 请求中断，未自动重发")
 		return
 	}
-	rec := originRecorder{origin: l.source, linked: true}
 	w.Header().Set("Content-Type", "text/event-stream")
 	ctrl := http.NewResponseController(w)
 	var buf bytes.Buffer
@@ -133,7 +134,7 @@ func (l linkedRoute) socketToSSE(ctx context.Context, w http.ResponseWriter, up 
 }
 
 func (r *originRecorder) observeLinked(data []byte, terminal bool) string {
-	if terminal || bytes.Contains(data, []byte("response.output_item.done")) || bytes.Contains(data, []byte(`\u`)) {
+	if r.grantImage != nil || terminal || bytes.Contains(data, []byte("response.output_item.done")) || bytes.Contains(data, []byte(`\u`)) {
 		return r.observe(data, true)
 	}
 	return ""
@@ -148,27 +149,39 @@ type linkedTurn struct {
 // The downstream may continue only a response completed on this connection.
 type linkedStream struct {
 	linkedRoute
-	setup    PlanTiming
-	mu       sync.Mutex
-	pending  []*linkedTurn
-	previous string
+	routes     *nativeRoutes
+	owner      imageOwner
+	headerTurn string
+	setup      PlanTiming
+	mu         sync.Mutex
+	pending    []*linkedTurn
+	previous   string
 }
 
-func (p *linkedStream) create(ctx context.Context, up *websocket.Conn, src io.Reader) bool {
+func (p *linkedStream) create(ctx context.Context, up *websocket.Conn, src io.Reader) error {
 	started := time.Now()
 	var clean requestSpool
 	defer clean.close()
 	var req nativeRequest
-	if p.body(src, &clean, &req) != nil || !p.current() {
-		return false
+	if err := p.body(src, &clean, &req); err != nil {
+		return err
+	}
+	if !p.current() {
+		return errModel
 	}
 	p.mu.Lock()
-	if len(p.pending) >= 64 || req.previous != nil && *req.previous != p.previous {
+	if len(p.pending) >= 64 {
 		p.mu.Unlock()
-		return false
+		return errors.New("linked request queue full")
+	}
+	if req.previous != nil && *req.previous != p.previous {
+		p.mu.Unlock()
+		return errState
 	}
 	turn := &linkedTurn{rec: originRecorder{origin: p.source, linked: true}}
 	if !req.warmup {
+		reservation := p.routes.rememberSocketTurn(req, p.headerTurn, p.owner)
+		turn.rec.grantImage = p.routes.imageGrant(reservation, p.owner)
 		p.setup.PrepareMS = time.Since(started).Milliseconds()
 		p.setup.Incremental = req.previous != nil
 		p.setup.BodyBytes = clean.size
@@ -177,7 +190,7 @@ func (p *linkedStream) create(ctx context.Context, up *websocket.Conn, src io.Re
 	}
 	p.pending = append(p.pending, turn)
 	p.mu.Unlock()
-	return sendFrame(ctx, up, clean.reader()) == nil
+	return sendFrame(ctx, up, clean.reader())
 }
 
 func (p *linkedStream) observe(data []byte) {
@@ -236,8 +249,7 @@ func (n *Native) linkedSocket(parent context.Context, w http.ResponseWriter, r *
 	}
 	defer down.CloseNow()
 	down.SetReadLimit(-1)
-	cfg.rememberTurn(turnID(r.Header), false)
-	p := linkedStream{linkedRoute: l, setup: timing}
+	p := linkedStream{linkedRoute: l, setup: timing, routes: cfg, owner: l.imageOwner(a), headerTurn: turnID(r.Header)}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -258,7 +270,13 @@ func (n *Native) linkedSocket(parent context.Context, w http.ResponseWriter, r *
 	}()
 	for {
 		kind, src, err := down.Reader(ctx)
-		if err != nil || kind != websocket.MessageText || !p.create(ctx, up, src) {
+		if err != nil || kind != websocket.MessageText {
+			break
+		}
+		if err := p.create(ctx, up, src); err != nil {
+			if errors.Is(err, errState) {
+				_ = down.Close(websocket.StatusPolicyViolation, replayDiagnostic(err).code)
+			}
 			break
 		}
 	}

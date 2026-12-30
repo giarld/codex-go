@@ -297,9 +297,6 @@ func (l linkedRoute) body(src io.Reader, out *requestSpool, socket *nativeReques
 		case "input":
 			w.WriteString(`,"input":`)
 			if err := l.source.portableInput(d, w, &replay); err != nil {
-				if errors.Is(err, errState) {
-					return fmt.Errorf("%w，关联账号无法回放该历史，请新建会话", errState)
-				}
 				return err
 			}
 			hasInput = true
@@ -344,6 +341,9 @@ func (l linkedRoute) body(src io.Reader, out *requestSpool, socket *nativeReques
 			return errModel
 		}
 		if req.previous != nil {
+			if replay.search.omitted {
+				return replay.search.missing()
+			}
 			if *req.previous == "" {
 				return errState
 			}

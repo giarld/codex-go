@@ -13,15 +13,21 @@ import (
 const mockPixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 const editedPixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
 
-func mockImageTool(t *testing.T, w http.ResponseWriter, r *http.Request, body []byte, n int32) bool {
+func mockImageTool(t *testing.T, w http.ResponseWriter, r *http.Request, body []byte, n int32, linked bool) bool {
 	t.Helper()
 	var meta struct {
 		TurnID string `json:"turn_id"`
 	}
 	_ = json.Unmarshal([]byte(r.Header.Get("X-Codex-Turn-Metadata")), &meta)
 	t.Logf("image step %d %s", n, r.URL.Path)
-	if r.URL.Host != "chatgpt.com" || r.Header.Get("Authorization") != "Bearer fake-native-only" || r.Header.Get("ChatGPT-Account-ID") != "mock-account" || meta.TurnID == "" {
-		t.Error("unexpected image destination or authentication")
+	if !linked || strings.Contains(r.URL.Path, "/images/") {
+		auth, account := "Bearer fake-native-only", "mock-account"
+		if linked {
+			auth, account = "Bearer isolated-chatgpt/alpha", "workspace-chatgpt/alpha"
+		}
+		if r.URL.Host != "chatgpt.com" || r.Header.Get("Authorization") != auth || r.Header.Get("ChatGPT-Account-ID") != account || meta.TurnID == "" {
+			t.Error("unexpected image destination or authentication")
+		}
 	}
 	if strings.Contains(r.URL.Path, "/images/") {
 		var data struct {
@@ -55,6 +61,13 @@ func mockImageTool(t *testing.T, w http.ResponseWriter, r *http.Request, body []
 		args := map[string]any{"prompt": "synthetic-pixel", "transparent_background": false}
 		if n == 3 {
 			args["num_last_images_to_include"] = 1
+		}
+		if linked {
+			if n == 1 && !bytes.Contains(body, []byte(`"imagegen"`)) {
+				t.Error("missing native image tool")
+			}
+			mockAgentCall(w, fmt.Sprint(n), "image_gen", "imagegen", args)
+			return true
 		}
 		raw, _ := json.Marshal(args)
 		call := "generatedImage(await tools.image_gen__imagegen(" + string(raw) + "))"
