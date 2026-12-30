@@ -3,47 +3,189 @@ name: Release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch: # Build and verify master without publishing.
 
 permissions:
   contents: read
 
 jobs:
-  publish:
-    if: github.repository == 'giarld/codex-go'
+  prepare:
+    # Never spend private-repository compute or release from a fork.
+    if: >-
+      github.repository == 'giarld/codex-go' && github.event.repository.visibility == 'public' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      tag_oid: ${{ steps.source.outputs.tag_oid }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Both installers are built locally and uploaded to a draft before tagging.
-      - name: Verify draft assets against the annotated tag and publish
+      - name: Check version and annotated release tag
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^const version = "\([0-9.]*\)"$/\1/p' cmd/codex-go/main.go)
+          [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            test "$GITHUB_REF" = "refs/tags/v$version"
+            test "$(git cat-file -t "$GITHUB_REF")" = tag
+            test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+            echo "tag_oid=$(git rev-parse "$GITHUB_REF")" >> "$GITHUB_OUTPUT"
+          fi
+
+  package:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            suffix: windows-amd64.msi
+          - os: macos-26
+            suffix: macos-universal.dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify dependencies and run tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          go mod download
+          go mod verify
+          go vet ./...
+          go test -count=1 ./...
+          git diff --exit-code
+      - name: Build MSI and verify the packaged executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.2
+          $env:PATH = "$env:RUNNER_TEMP\wix;$env:PATH"
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          ./scripts/package-windows.ps1
+          $file = "codex-go-$env:VERSION-windows-amd64.msi"
+          $hash = (Get-FileHash "dist/$file").Hash.ToLowerInvariant()
+          if ((Get-Content "dist/$file.sha256" -Raw) -cne "$hash  $file`n") { throw 'MSI checksum mismatch' }
+          wix msi decompile "dist/$file" -x "$env:RUNNER_TEMP\msi" -o "$env:RUNNER_TEMP\msi.wxs"
+          $env:CODEX_GO_TEST_EXE = "$env:RUNNER_TEMP\gateway.exe"
+          Copy-Item "$env:RUNNER_TEMP\msi\File\GatewayExe" $env:CODEX_GO_TEST_EXE
+          if ((& $env:CODEX_GO_TEST_EXE version) -ne "codex-go $env:VERSION") { throw 'EXE version mismatch' }
+          $meta = (go version -m $env:CODEX_GO_TEST_EXE) -join "`n"
+          if (!$meta.Contains("vcs.revision=$env:GITHUB_SHA") -or !$meta.Contains('vcs.modified=false')) { throw 'Unexpected EXE revision' }
+          go test -count=1 ./cmd/codex-go
+      - name: Build universal DMG and verify mounted applications
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gofmt -l cmd configs internal > "$RUNNER_TEMP/gofmt.log"
+          test ! -s "$RUNNER_TEMP/gofmt.log" || { cat "$RUNNER_TEMP/gofmt.log"; exit 1; }
+          ./scripts/package-macos.sh
+          file="codex-go-$VERSION-macos-universal.dmg"
+          (cd dist && shasum -a 256 -c "$file.sha256")
+          mount=$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXXXX")
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "dist/$file"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/codex-go.app"
+          uninstall="$mount/卸载 codex-go.app"
+          test -s "$mount/安装说明.txt"
+          test "$(readlink "$mount/Applications")" = /Applications
+          for bundle in "$app" "$app/Contents/Helpers/Gateway.app" "$uninstall"; do
+            codesign --verify --deep --strict --all-architectures "$bundle"
+            test "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" = "$VERSION"
+          done
+          gateway="$app/Contents/MacOS/codex-go"
+          for binary in "$gateway" "$app/Contents/MacOS/Launcher" "$uninstall/Contents/MacOS/Uninstall"; do
+            lipo "$binary" -verify_arch arm64 x86_64
+          done
+          for arch in arm64 x86_64; do
+            lipo "$gateway" -thin "$arch" -output "$RUNNER_TEMP/$arch"
+            go version -m "$RUNNER_TEMP/$arch" > "$RUNNER_TEMP/meta"
+            grep -F "vcs.revision=$GITHUB_SHA" "$RUNNER_TEMP/meta"
+            grep -F 'vcs.modified=false' "$RUNNER_TEMP/meta"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ runner.os }}
+          path: |
+            dist/codex-go-${{ env.VERSION }}-${{ matrix.suffix }}
+            dist/codex-go-${{ env.VERSION }}-${{ matrix.suffix }}.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: [prepare, package]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: publish-release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: dist
+      - name: Verify both packages and publish a complete release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_OID: ${{ needs.prepare.outputs.tag_oid }}
         run: |
           set -euo pipefail
           tag=$GITHUB_REF_NAME
-          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(git cat-file -t "$GITHUB_REF")" = tag
-          grep -Fx "const version = \"${tag#v}\"" cmd/codex-go/main.go
-          cd "$RUNNER_TEMP"
-          git -C "$GITHUB_WORKSPACE" for-each-ref --format='%(contents)' "$GITHUB_REF" > notes.md
-          api="repos/$GITHUB_REPOSITORY/releases"
-          gh api "$api?per_page=100" | jq -e --arg tag "$tag" '
-            [.[] | select(.draft and (.prerelease | not) and .tag_name == $tag)]
-            | select(length == 1) | .[0] | select(.assets | length == 4)' > draft.json
+          api="repos/$GH_REPO"
+          test "$(gh api "$api/git/ref/tags/$tag" --jq .object.sha)" = "$TAG_OID"
+          gh api "$api/git/tags/$TAG_OID" --jq .message > notes.md
+          grep -q '[^[:space:]]' notes.md
+          printf '\n## SHA-256\n\n```text\n' >> notes.md
           base="codex-go-${tag#v}"
-          for file in "$base-windows-amd64.msi" "$base-macos-universal.dmg"; do
-            for asset in "$file" "$file.sha256"; do
-              id=$(jq -er --arg name "$asset" '.assets[] | select(.name == $name and .state == "uploaded" and .size > 0) | .id' draft.json)
-              gh api -H 'Accept: application/octet-stream' "$api/assets/$id" > "$asset"
-            done
-            sha256sum "$file" | diff -u "$file.sha256" -
-            grep -Fx -f "$file.sha256" notes.md
+          files=()
+          for path in "dist/package-Windows/$base-windows-amd64.msi" "dist/package-macOS/$base-macos-universal.dmg"; do
+            test -s "$path"
+            (cd "${path%/*}" && sha256sum "${path##*/}") | diff -u "$path.sha256" -
+            cat "$path.sha256" >> notes.md
+            files+=("$path" "$path.sha256")
           done
-          gh api --method PATCH "$api/$(jq -er '.id' draft.json)" \
-            -f name="codex-go $tag" -F body=@notes.md -F draft=false --jq .html_url
+          echo '```' >> notes.md
+          # Never overwrite a release or take over a manually created draft.
+          gh api --paginate "$api/releases?per_page=100" --jq '.[].tag_name' > tags.txt
+          if grep -Fxq "$tag" tags.txt; then echo "Release already exists: $tag"; exit 1; fi
+          latest=$(gh api "$api/releases/latest" --jq .tag_name)
+          printf '%s\n' "$latest" "$tag" | sort -V -C
+          gh release create "$tag" --verify-tag --draft --target "$GITHUB_SHA" \
+            --title "codex-go $tag" --notes-file notes.md "${files[@]}"
+          gh api "$api/releases?per_page=100" | jq -e --arg tag "$tag" '
+            [.[] | select(.tag_name == $tag)] | select(length == 1) | .[0]
+            | select(.draft and (.prerelease | not) and (.assets | length == 4))' > draft.json
+          for path in "${files[@]}"; do
+            digest="sha256:$(sha256sum "$path" | cut -d ' ' -f1)"
+            jq -e --arg name "${path##*/}" --arg digest "$digest" '
+              any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)' draft.json
+          done
+          test "$(gh api "$api/git/ref/tags/$tag" --jq .object.sha)" = "$TAG_OID"
+          gh api --method PATCH "$api/releases/$(jq -er .id draft.json)" \
+            -F draft=false -f make_latest=true --jq .html_url

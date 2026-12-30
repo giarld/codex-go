@@ -33,7 +33,8 @@ codesign --force --sign "${CODEX_GO_SIGN_IDENTITY:--}" "$uninstaller"
 codesign --verify --deep --strict --all-architectures "$uninstaller"
 
 name="codex-go-$version-macos-universal.dmg"
-if diskutil image create from --help >/dev/null 2>&1; then
+# Older diskutil versions have the subcommand but not --volumeName.
+if diskutil image create from --help 2>&1 | grep -q -- '--volumeName'; then
     diskutil image create from --format UDZO --volumeName codex-go "$root" "$stage/$name"
 else
     hdiutil create -quiet -format UDZO -volname codex-go -srcfolder "$root" "$stage/$name"
